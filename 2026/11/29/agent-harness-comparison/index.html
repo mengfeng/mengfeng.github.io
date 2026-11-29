@@ -1,0 +1,559 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>五个经典的编程 Agent Harness 如何设计工具、权限与反馈 | 艺术码畜</title>
+<meta content="hexo-theme-ayer" name="generator"/>
+<link href="/favicon.ico" rel="shortcut icon"/>
+<link href="/dist/main.css" rel="stylesheet"/>
+<link href="/css/fonts/remixicon.css" rel="stylesheet"/>
+<link href="/css/custom.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/pace/1.2.4/pace.min.js"></script>
+<!-- Global site tag (gtag.js) - Google Analytics -->
+<script async="" src="https://www.googletagmanager.com/gtag/js?id=G-G16F14RTRN"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-G16F14RTRN');
+</script>
+<script>
+var _hmt = _hmt || [];
+(function() {
+	var hm = document.createElement("script");
+	hm.src = "https://hm.baidu.com/hm.js?f5e6c5b5d28b6bff1c9eb1fcf7f6862b";
+	var s = document.getElementsByTagName("script")[0];
+	s.parentNode.insertBefore(hm, s);
+})();
+</script>
+<!-- mermaid -->
+<link href="/atom.xml" rel="alternate" title="艺术码畜" type="application/atom+xml"/>
+<meta content="从上下文、工具执行、审批和反馈出发，拆解 Pi、Codex CLI、Claude Code、OpenCode 与 SWE-agent 的架构、优缺点和选型场景。" name="description"/><link href="https://mengfeng.github.io/2026/11/29/agent-harness-comparison/" rel="canonical"/><meta content="五个经典的编程 Agent Harness 如何设计工具、权限与反馈" property="og:title"/><meta content="从上下文、工具执行、审批和反馈出发，拆解 Pi、Codex CLI、Claude Code、OpenCode 与 SWE-agent 的架构、优缺点和选型场景。" property="og:description"/><meta content="https://mengfeng.github.io/2026/11/29/agent-harness-comparison/" property="og:url"/><link href="/css/article-tech.css" rel="stylesheet"/><meta content="https://mengfeng.github.io/images/agent-harness-comparison/architecture.webp" property="og:image"/></head>
+<body class="agent-tech">
+<div id="app">
+<canvas class="fireworks"></canvas>
+<style>
+        .fireworks {
+          position: fixed;
+          left: 0;
+          top: 0;
+          z-index: 99999;
+          pointer-events: none;
+        }
+      </style>
+<main class="content on">
+<section class="outer">
+<article class="article article-type-post" data-scroll-reveal="" id="post-2026-11-29-agent-harness-comparison" itemprop="blogPost" itemscope="">
+<div class="article-inner">
+<header class="article-header">
+<h1 class="article-title sea-center" itemprop="name" style="border-left:0">五个经典的编程 Agent Harness 如何设计工具、权限与反馈</h1>
+</header>
+<div class="article-meta"><a class="article-date" href="/2026/11/29/agent-harness-comparison/"><time datetime="2026-11-29T02:10:08.364701Z" itemprop="datePublished">2026-11-29</time></a><div class="article-category"><a class="article-category-link" href="/categories/AI-Agent/">AI Agent</a></div></div>
+<div class="tocbot"></div>
+<div class="article-entry" itemprop="articleBody"><p>假设我们请编程 Agent 修复结算页双击导致优惠券重复提交的问题，并补上回归测试。模型可以决定先查事件处理函数，还是先写一个能复现问题的测试。接下来还得决定它能读哪些文件。能不能改代码？测试依赖装不上时，界面应该显示什么？换一个终端或 IDE，正在等待的审批又该如何呈现？</p>
+<p>这些问题由 <strong>Agent Harness（运行框架）</strong> 处理。它负责组装模型上下文、暴露可用工具、执行或拦截工具调用、回传结果，以及管理会话与交互。一次典型的工具调用会经过这四步。</p>
+<div class="tech-code"><div class="tech-code-label">Text</div><pre><code class="language-text">组装上下文 → 请求模型 → 校验并执行工具 → 回填结果，再请求模型
+                                  └─ 权限需要确认时，暂停并等待决策
+</code></pre></div>
+<p>Pi、Codex CLI、Claude Code、OpenCode 和 SWE-agent 都能让模型参与代码修复，这五个案例分别体现了对最小核心、执行控制、项目工作流、多模型接入和可复现评测的侧重。文中的优惠券任务是用于对照的虚构示例。 <a href="https://openai.com/index/unrolling-the-codex-agent-loop/">OpenAI 对 Agent 循环的拆解</a></p>
+<h2 id="section-1"><a class="headerlink" href="#section-1" title="一、架构对比图"></a><span aria-hidden="true" class="tech-section-number">01</span>架构对比图</h2>
+<figure class="tech-figure"><img alt="五种编程 Agent Harness 的架构对比。上方是准备上下文、模型请求工具、策略与执行、回传结果的共同循环。下方按任务与上下文、工具与策略、观察与反馈对比五个项目。" height="1024" src="/images/agent-harness-comparison/architecture.webp" width="1536"/><figcaption>图 1　上方是工具调用闭环，下方是五种设计的介入点。</figcaption></figure>
+<p><a href="/images/agent-harness-comparison/architecture.webp">打开原尺寸架构图</a></p>
+<p>图中第一列用来找<strong>上下文由谁准备</strong>，中列用来找<strong>什么条件允许操作真正执行</strong>，最后一列用来找<strong>谁会收到什么结果</strong>。例如 Codex CLI 的审批决定回答的是“这条命令能否继续”，SWE-agent 的编辑反馈回答的是“这次改动是否保留”。这两类结果都会影响任务推进，在前端应有各自的状态。</p>
+<table>
+<thead>
+<tr>
+<th>Harness</th>
+<th>设计重点</th>
+<th>使用代价</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Pi</td>
+<td>最小工具集，按需扩展</td>
+<td>隔离需要单独配置</td>
+</tr>
+<tr>
+<td>Codex CLI</td>
+<td>沙箱、审批与会话事件</td>
+<td>需要处理更多执行状态</td>
+</tr>
+<tr>
+<td>Claude Code</td>
+<td>项目指令与钩子</td>
+<td>需要核对规则和触发范围</td>
+</tr>
+<tr>
+<td>OpenCode</td>
+<td>模型、角色与客户端可配置</td>
+<td>需要维护兼容性和权限</td>
+</tr>
+<tr>
+<td>SWE-agent</td>
+<td>面向模型的编辑接口和轨迹</td>
+<td>环境与检查规则需适配</td>
+</tr>
+</tbody>
+</table>
+<h2 id="section-2"><a class="headerlink" href="#section-2" title="二、Pi 用四种默认工具跑通闭环"></a><span aria-hidden="true" class="tech-section-number">02</span>Pi 用四种默认工具跑通闭环</h2>
+<p>Pi 启用的默认工具是 <code>read</code>、<code>bash</code>、<code>edit</code> 和 <code>write</code>。以优惠券任务为例，这套工具足够定位组件、修改提交处理逻辑，并调用仓库已有测试。源码中，<code>agent-loop.ts</code> 执行模型请求的工具调用，把生成的结果放回 <code>currentContext.messages</code>，供下一轮推理使用。工具结果如何回到模型，可以沿一条清晰的代码路径看到。 <a href="https://docs.pi.dev/latest/settings#tools">Pi 默认工具设置</a> · <a href="https://github.com/earendil-works/pi/blob/main/packages/agent/src/agent-loop.ts">Pi Agent 循环源码</a></p>
+<p>应用有额外需求时，可以用 TypeScript 扩展注册工具或订阅运行事件。例如，给电商团队增加一个 <code>run_checkout_tests</code> 工具，将测试路径、超时和返回结构封装起来，模型只传必要参数。长会话则可通过压缩保留近期消息和较早内容的摘要。这里需要分别检查完整会话记录能回看什么，以及下一轮模型实际拿到哪些信息。 <a href="https://docs.pi.dev/latest/extensions">Pi 扩展</a> · <a href="https://docs.pi.dev/latest/compaction">Pi 上下文压缩</a></p>
+<p><strong>优势</strong>是学习和扩展成本较低。可以先搞懂工具结果如何进入下一轮，再按业务需要逐项增加能力。<strong>代价</strong>是更严格的运行边界需要由部署来提供。Pi 文档明确说明，工作目录决定资源发现和默认执行位置，进程仍可以访问其拥有权限的其他路径。给模型增加一个专用测试工具，只会让它更容易选对操作。要限制同一进程仍能执行的其他操作，还得配置工具集或采用容器等执行隔离。 <a href="https://docs.pi.dev/latest/security">Pi 安全说明</a> · <a href="https://docs.pi.dev/latest/containerization">Pi 隔离运行指南</a></p>
+<h3 id="section-3"><a class="headerlink" href="#section-3" title="测试工具应该返回什么"></a>测试工具应该返回什么</h3>
+<p>如果把测试封装为专用工具，可以将“通过了多少测试”和“有没有执行”建模成不同字段。假设依赖未安装，工具应把缺失依赖作为环境问题回传。模型可据此寻找仓库内可运行的测试，或者在当前权限范围内结束并说明未验证项。Pi 的上下文压缩会在符合条件的工具批次之后、下一次模型响应之前触发。对后续决策有影响的未解决约束，应在压缩前后都能被追踪。 <a href="https://docs.pi.dev/latest/compaction#when-it-triggers">压缩触发时机</a></p>
+<h2 id="section-4"><a class="headerlink" href="#section-4" title="三、Codex CLI 把审批和隔离放进执行链路"></a><span aria-hidden="true" class="tech-section-number">03</span>Codex CLI 把审批和隔离放进执行链路</h2>
+<p>读 Codex 的 Rust 核心，可以从 <code>core/src/session/turn.rs</code> 的 <code>run_turn</code> 看一轮模型与工具的交互，再去 <code>core/src/tools/orchestrator.rs</code> 看受控工具的执行。执行时会做两道判断。<strong>沙箱限制命令能接触的资源，审批策略控制何时需要请求授权。</strong> 在工作区内改测试文件可以由策略允许。安装依赖涉及网络时，是否能继续取决于当前执行权限以及适用的审批策略。 <a href="https://github.com/openai/codex/blob/main/codex-rs/core/src/session/turn.rs">Codex Turn 源码</a> · <a href="https://github.com/openai/codex/blob/main/codex-rs/core/src/tools/orchestrator.rs">工具编排源码</a> · <a href="https://learn.chatgpt.com/docs/agent-approvals-security">审批与沙箱</a></p>
+<p>App Server 把 Harness 能力通过双向 JSON-RPC 暴露给客户端。前端可以收到会话、轮次和工具事件，遇到需要审批的操作则收到服务端请求，并回传决定。以同一个测试为例，IDE 可以分别显示“正在执行”“等待批准”“执行结束”与失败原因。用户拒绝时，任务结论应据实注明哪些检查因此无法运行。 <a href="https://openai.com/index/unlocking-the-codex-harness/">Codex App Server 架构</a> · <a href="https://learn.chatgpt.com/docs/app-server">App Server 协议</a></p>
+<p><strong>优势</strong>是权限判断、执行和展示有清楚的边界。<strong>代价</strong>是实现集成时需要处理更多状态。命令被策略拒绝、沙箱拦截、进程超时、测试断言失败，分别需要不同的恢复操作。如果客户端只显示一句“失败”，服务端保留的这些信息便失去了作用。</p>
+<h3 id="section-5"><a class="headerlink" href="#section-5" title="让界面显示审批和命令各自的进度"></a>让界面显示审批和命令各自的进度</h3>
+<p>假设方案和补丁已经完成，测试缺依赖，模型提出执行安装命令。在 App Server 支持的审批流程中，<code>item/commandExecution/requestApproval</code> 带有 <code>threadId</code>、<code>turnId</code>、<code>itemId</code> 等关联字段。客户端可以把审批卡挂在对应命令上。用户拒绝后，卡片可以显示“授权已拒绝”，此前的补丁仍应独立展示。实际执行的 stdout、stderr 和完成结果则归到命令项。重新打开页面时，应结合服务端当前状态恢复界面。 <a href="https://learn.chatgpt.com/docs/app-server">Codex App Server 事件与审批</a></p>
+<h2 id="section-6"><a class="headerlink" href="#section-6" title="四、Claude Code 把团队规范接入开发流程"></a><span aria-hidden="true" class="tech-section-number">04</span>Claude Code 把团队规范接入开发流程</h2>
+<p>Claude Code 的公开文档将循环概括为收集上下文、采取行动与验证结果。落实到项目里，<code>CLAUDE.md</code> 可以说明结算模块入口、单测命令和代码风格，hooks 则能在具体事件发生时执行程序。比如在 <code>PreToolUse</code> 拦下匹配到的写操作，在 <code>PostToolUse</code> 记录成功工具调用的结果，或在适用的失败事件中收集错误。项目说明辅助模型决策，权限规则和匹配到的钩子可以执行明确约束。 <a href="https://code.claude.com/docs/en/how-claude-code-works">Claude Code 运行方式</a> · <a href="https://code.claude.com/docs/en/memory">项目指令与记忆</a> · <a href="https://code.claude.com/docs/en/hooks">Hooks 参考</a></p>
+<p><strong>优势</strong>是团队可以把已有开发约定放在代码库里，供后续会话重复使用。<strong>代价</strong>是需要维护配置和事件匹配。一个只匹配 <code>Edit|Write</code> 的 <code>PostToolUse</code> 钩子，覆盖的是这些工具的调用，Bash 写入同一文件时走的是另一条路径。要观察不同来源的文件修改，可以检查 <code>FileChanged</code> 的适用范围。必须阻止的操作，则应在权限、沙箱或执行前的相应控制点处理。项目和组织同时维护配置时，还要检查真正生效的设置来源。 <a href="https://code.claude.com/docs/en/hooks#posttooluse">Hooks 触发时机</a> · <a href="https://code.claude.com/docs/en/settings">配置来源与优先级</a></p>
+<h3 id="section-7"><a class="headerlink" href="#section-7" title="验证规范有没有生效"></a>验证规范有没有生效</h3>
+<p>以“改到结算核心目录前必须确认”为例，<code>CLAUDE.md</code> 可以解释为什么这里敏感，受管权限决定工具能否执行对应动作，hooks 可以追加有条件的检查。验收时分别使用文件编辑工具和 Bash 触发测试用例，再检查规则命中与审计结果。钩子还可能超时或启动失败，是否阻断取决于事件和配置。把规则写进项目的说明文件之后，仍需要观察一次实际拦截来验证控制生效。 <a href="https://code.claude.com/docs/en/hooks">钩子的失败处理与工具事件覆盖</a> · <a href="https://code.claude.com/docs/en/settings">Claude Code 配置优先级</a></p>
+<h2 id="section-8"><a class="headerlink" href="#section-8" title="五、OpenCode 让模型、角色和客户端独立配置"></a><span aria-hidden="true" class="tech-section-number">05</span>OpenCode 让模型、角色和客户端独立配置</h2>
+<p>OpenCode 将模型供应商接入和 Agent 角色分开。以 v2 文档为例，<code>Plan</code> 角色可调查代码、形成方案，普通项目文件的编辑受限，Shell 行为仍受权限规则约束。切到 <code>Build</code> 后，可在该角色的权限下修改组件和运行测试。规则支持 <code>allow</code>、<code>deny</code> 与 <code>ask</code>，按文档定义的顺序合并，最后一条匹配规则生效。 <a href="https://opencode.ai/docs/providers">OpenCode 模型供应商</a> · <a href="https://opencode.ai/docs/agents">Agent 角色</a> · <a href="https://opencode.ai/docs/permissions">权限规则</a></p>
+<p>服务端插件可以接入工具或钩子，客户端能用 TypeScript 客户端库连接 HTTP API。这为自建开发工作台留出了组合空间。比如在一个页面里展示结算模块的排查计划、应用补丁时的授权，以及测试进度，无需在前端重新实现每家模型的调用。 <a href="https://opencode.ai/docs/build/client">OpenCode TypeScript 客户端</a> · <a href="https://opencode.ai/docs/build/plugins/server">服务端插件</a></p>
+<p><strong>优势</strong>是模型、角色和客户端可以分别迭代，也便于用同一套任务比较不同模型。<strong>代价</strong>是接入多家供应商之后，仍要验证工具调用、流式事件、长上下文和异常处理是否符合业务要求。切换角色前后也应分别检查命令与文件权限。文档版本同样要固定，v1 扩展示例与 v2 API 应按各自版本核对。 <a href="https://opencode.ai/docs/build/plugins/migrate-v1/">插件迁移文档</a></p>
+<h3 id="section-9"><a class="headerlink" href="#section-9" title="切换模型以后，前端还要守住结果语义"></a>切换模型以后，前端还要守住结果语义</h3>
+<p>在同一角色下换供应商时，可以检查工具参数是否仍能解析、工具结果能否进入下一轮、连接中断后能否恢复任务详情。OpenCode v2 TypeScript 客户端的事件流是实时订阅，文档说明它不重放历史事件，也不自动重连。自建 UI 可以在重连前标记状态待同步，重新读取会话或当前任务状态，再继续消费事件。这项工作和选哪个模型可以分别处理。 <a href="https://opencode.ai/docs/build/client#stream-events">OpenCode 客户端事件流</a></p>
+<h2 id="section-10"><a class="headerlink" href="#section-10" title="六、SWE-agent 为模型设计文件操作和反馈"></a><span aria-hidden="true" class="tech-section-number">06</span>SWE-agent 为模型设计文件操作和反馈</h2>
+<p>SWE-agent 的论文把文件搜索、阅读与编辑抽象为 ACI（Agent-Computer Interface，Agent 与计算机之间的交互接口）。原始实验的文件视图按窗口返回带行号的代码，编辑命令可在发现指定 lint 错误时撤销刚才的编辑，把错误带回给模型。下一轮推理时，模型就能判断刚才改到了哪几行，以及修改是否真的保留在工作区。 <a href="https://arxiv.org/html/2405.15793v3#S3">SWE-agent 论文第 3 节及附录 A</a></p>
+<p>论文用 GPT-4 Turbo 在当时的 SWE-bench Lite 上对照，Shell-only 基线解决了 <strong>11%</strong> 的任务，SWE-agent 解决了 <strong>18%</strong>，移除原实验中的编辑 lint 校验后降至 <strong>15%</strong>。这组数字的适用范围是论文所用的模型、数据集与配置。它提示我们可以把<strong>工具输出和失败反馈</strong>作为独立变量，观察它们对同一模型的影响。 <a href="https://arxiv.org/html/2405.15793v3#S4">SWE-agent 论文第 4 至 5 节</a></p>
+<p><strong>优势</strong>是问题、补丁与执行轨迹可以对应起来，适合批量复现和比较。<strong>代价</strong>是环境与检查规则要适配目标仓库。在 Vue 优惠券案例里，要把原论文的 Python lint 思路换成适合当前项目的 TypeScript 检查与回归测试。部署隔离也取决于运行环境，SWE-ReX 的本地示例可以直接执行命令，另有容器等部署方式。SWE-agent 已被维护方的 mini-SWE-agent 接续。做新研究基线可以先看 mini，研究专用工具与上下文处理仍可对读原项目。 <a href="https://swe-agent.com/latest/usage/hello_world/">SWE-agent 运行轨迹</a> · <a href="https://swe-rex.com/latest/usage/">SWE-ReX 运行环境</a> · <a href="https://mini-swe-agent.com/latest/">维护方对两个项目的比较</a></p>
+<h3 id="section-11"><a class="headerlink" href="#section-11" title="编辑的成功和任务的成功要分别判断"></a>编辑的成功和任务的成功要分别判断</h3>
+<p>原论文的 <code>edit</code> 可以把问题反馈到发生错误的那一次操作。若工具回退修改，模型下一步应当基于原文件重新编辑。补丁即使通过了语法检查，也可能漏掉“请求失败后允许重试”的业务条件。这里需要独立的任务级验收，使用双击时只发一次请求与失败后能再次提交两条回归用例。示例场景的验收依据来自这些断言。论文数据依然只适用于论文实验设置。 <a href="https://arxiv.org/html/2405.15793v3#S3">SWE-agent 原论文的编辑接口与评测</a></p>
+<h2 id="section-12"><a class="headerlink" href="#section-12" title="七、用同一个缺陷观察五种执行结果"></a><span aria-hidden="true" class="tech-section-number">07</span>用同一个缺陷观察五种执行结果</h2>
+<p>把“连续点击只发一次请求”和“请求失败后可以重试”设成验收条件。下面的对照表是针对虚构任务的测试设计。它把改代码、执行测试、评估结果拆成可独立检查的环节。</p>
+<table>
+<thead>
+<tr>
+<th>注入的情况</th>
+<th>应该观察到的执行信号</th>
+<th>用户看到的结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>补丁应用，目标用例通过</td>
+<td>补丁对应当前代码，目标测试有真实退出状态与用例结果</td>
+<td>已应用补丁，目标用例通过</td>
+</tr>
+<tr>
+<td>缺测试依赖，安装等待授权</td>
+<td>自身未运行测试，安装命令处于待审批状态</td>
+<td>已应用补丁，等待授权安装依赖</td>
+</tr>
+<tr>
+<td>安装被拒绝或环境不可达</td>
+<td>审批结果或环境错误，测试进程未启动</td>
+<td>已应用补丁，测试受阻</td>
+</tr>
+<tr>
+<td>编辑引入语法错误，工具主动回退</td>
+<td>编辑报告回退，工作区仍是编辑前的内容</td>
+<td>该次修改已回退，可以继续修正</td>
+</tr>
+<tr>
+<td>目标测试真的运行并失败</td>
+<td>测试进程退出，返回断言与失败位置</td>
+<td>测试失败，显示失败用例</td>
+</tr>
+</tbody>
+</table>
+<p>例如，缺依赖且网络请求被拒绝时，工作台可以把执行信息转成以下记录。这是本文的<strong>示意数据结构</strong>，由应用根据运行事实填写。</p>
+<div class="tech-code"><div class="tech-code-label">json</div><pre><code class="language-json"><span class="p">{</span>
+<span class="w">  </span><span class="nt">"patch"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"applied"</span><span class="w"> </span><span class="p">},</span>
+<span class="w">  </span><span class="nt">"dependencyInstall"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"blocked"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"reason"</span><span class="p">:</span><span class="w"> </span><span class="s2">"approval_denied"</span>
+<span class="w">  </span><span class="p">},</span>
+<span class="w">  </span><span class="nt">"regressionTests"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"not_run"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"reason"</span><span class="p">:</span><span class="w"> </span><span class="s2">"missing_dependencies"</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>如果要比较两套 Harness 的运行结果，先固定任务、仓库提交、测试环境与预算。在双方都支持的情况下固定模型及版本，再分别记录工具、权限和提示配置。用各自默认搭配做对比时，可以评估开箱体验，结论应归到整个配置组合。本文引述的 11%、18% 和 15% 均来自 SWE-agent 原论文，优惠券任务用于说明设计取舍。 <a href="https://arxiv.org/html/2405.15793v3#S4">SWE-agent 原论文实验设置</a></p>
+<h2 id="section-13"><a class="headerlink" href="#section-13" title="八、从哪一个案例开始"></a><span aria-hidden="true" class="tech-section-number">08</span>从哪一个案例开始</h2>
+<ul>
+<li><strong>需要自己搭一套编程 Agent</strong>，可以先读 Pi 的工具结果回填，再用 SWE-agent 的原始编辑接口对照如何提供可纠正的错误信息。 <a href="https://github.com/earendil-works/pi/blob/main/packages/agent/src/agent-loop.ts">Pi 循环源码</a> · <a href="https://arxiv.org/html/2405.15793v3#S3">SWE-agent ACI</a></li>
+<li><strong>需要接入团队现有开发流程</strong>，Claude Code 提供项目指令与 hooks 的观察样本。需要自建 IDE 或工作台时，可分别研究 Codex App Server 的双向审批与 OpenCode 的 HTTP 客户端和运行角色。 <a href="https://code.claude.com/docs/en/hooks">Claude Code Hooks</a> · <a href="https://learn.chatgpt.com/docs/app-server">Codex App Server</a> · <a href="https://opencode.ai/docs/build/client">OpenCode 客户端</a></li>
+<li><strong>需要跑可对照的修复实验</strong>，可以用维护方推荐的 mini-SWE-agent 作为起点，同时保留 SWE-agent 的原始 ACI 作为分析工具输入与反馈的案例。 <a href="https://mini-swe-agent.com/latest/">后继项目与用途说明</a></li>
+</ul>
+<p>实际接入时，可以先用一个故意失败的任务做验收。确认补丁是否写入、授权是否生效、测试是否启动，再检查失败原因是否同时传给模型和用户。能在故障发生时说清这些状态，团队才能决定该重试、补授权，还是继续改代码。</p>
+</div>
+<!-- copyright -->
+<div class="declare">
+<ul class="post-copyright">
+<li>
+<i class="ri-copyright-line"></i>
+<strong>Copyright： </strong>
+
+          Copyright is owned by the author. For commercial reprints, please contact the author for authorization. For non-commercial reprints, please indicate the source.
+
+        </li>
+</ul>
+</div>
+<footer class="article-footer">
+<div class="share-btn">
+<span class="share-sns share-outer">
+<i class="ri-share-forward-line"></i>
+        分享
+      </span>
+<div class="share-wrap">
+<i class="arrow"></i>
+<div class="share-icons">
+<a class="weibo share-sns" data-type="weibo" href="javascript:;">
+<i class="ri-weibo-fill"></i>
+</a>
+<a class="weixin share-sns wxFab" data-type="weixin" href="javascript:;">
+<i class="ri-wechat-fill"></i>
+</a>
+<a class="qq share-sns" data-type="qq" href="javascript:;">
+<i class="ri-qq-fill"></i>
+</a>
+<a class="douban share-sns" data-type="douban" href="javascript:;">
+<i class="ri-douban-line"></i>
+</a>
+<!-- <a class="qzone share-sns" href="javascript:;" data-type="qzone">
+            <i class="icon icon-qzone"></i>
+          </a> -->
+<a class="facebook share-sns" data-type="facebook" href="javascript:;">
+<i class="ri-facebook-circle-fill"></i>
+</a>
+<a class="twitter share-sns" data-type="twitter" href="javascript:;">
+<i class="ri-twitter-fill"></i>
+</a>
+<a class="google share-sns" data-type="google" href="javascript:;">
+<i class="ri-google-fill"></i>
+</a>
+</div>
+</div>
+</div>
+<div class="wx-share-modal">
+<a class="modal-close" href="javascript:;"><i class="ri-close-circle-line"></i></a>
+<p>扫一扫，分享到微信</p>
+<div class="wx-qrcode">
+<img alt="微信分享二维码" src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&amp;data=https%3A%2F%2Fmengfeng.github.io%2F2026%2F11%2F29%2Fagent-harness-comparison%2F"/>
+</div>
+</div>
+<div id="share-mask"></div>
+<ul class="article-tag-list" itemprop="keywords"><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Agent/" rel="tag">Agent</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Harness/" rel="tag">Harness</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/%E5%B7%A5%E7%A8%8B%E6%9E%B6%E6%9E%84/" rel="tag">工程架构</a></li></ul>
+</footer>
+</div>
+<nav class="article-nav">
+<a class="article-nav-link" href="/2026/11/28/agent-shareable-order-filters/">
+<strong class="article-nav-caption">下一篇</strong>
+<div class="article-nav-title">Agent 帮你筛出订单，怎么把同一组条件分享给同事？</div>
+</a>
+</nav>
+<link href="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.js"></script>
+<script src="https://cdn.staticfile.org/blueimp-md5/2.19.0/js/md5.min.js"></script>
+</article>
+</section>
+<footer class="footer">
+<div class="outer">
+<ul>
+<li>
+        Copyrights ©
+        2022-2026
+        <i class="ri-heart-fill heart_icon"></i> alan_mf
+      </li>
+</ul>
+<ul>
+<li>
+</li>
+</ul>
+<ul>
+<li>
+<span aria-label="全站访问统计" class="site-stats" role="group">
+<span class="site-stat"><i aria-hidden="true" class="ri-user-3-fill"></i><span class="site-stat-label">全站访客</span><span class="site-stat-value" id="busuanzi_value_site_uv">—</span></span>
+<span class="site-stat"><i aria-hidden="true" class="ri-eye-fill"></i><span class="site-stat-label">累计浏览</span><span class="site-stat-value" id="busuanzi_value_site_pv">—</span></span>
+<span class="site-stats-status" role="status">统计加载中…</span>
+</span>
+</li>
+</ul>
+<ul>
+</ul>
+<ul>
+</ul>
+<ul>
+<li>
+<!-- cnzz统计 -->
+<script src="https://s9.cnzz.com/z_stat.php?id=1278069914&amp;web_id=1278069914" type="text/javascript"></script>
+</li>
+</ul>
+</div>
+</footer>
+</main>
+<div class="float_btns">
+<div class="totop" id="totop">
+<i class="ri-arrow-up-line"></i>
+</div>
+<div class="todark" id="todark">
+<i class="ri-moon-line"></i>
+</div>
+</div>
+<aside class="sidebar on">
+<button aria-label="切换导航菜单" class="navbar-toggle"></button>
+<nav class="navbar">
+<div class="logo">
+<a href="/"><img alt="艺术码畜" src="/images/ayer-side.svg"/></a>
+</div>
+<ul class="nav nav-main">
+<li class="nav-item">
+<a class="nav-item-link" href="/">主页</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/archives">归档</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/categories">分类</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags">标签</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags/%E6%97%85%E8%A1%8C/">旅行</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="https://www.zcool.com.cn/u/21686563" rel="noopener" target="_blank">摄影</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/friends">友链</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/about">关于我</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/player">播放器</a>
+</li>
+</ul>
+</nav>
+<nav class="navbar navbar-bottom">
+<ul class="nav">
+<li class="nav-item">
+<button aria-label="搜索文章" class="nav-item-link nav-item-search" title="搜索文章" type="button">
+<i aria-hidden="true" class="ri-search-line"></i>
+</button>
+<a class="nav-item-link" href="/atom.xml" target="_blank" title="RSS Feed">
+<i class="ri-rss-line"></i>
+</a>
+</li>
+</ul>
+</nav>
+<div class="search-form-wrap">
+<div class="local-search local-search-plugin">
+<input aria-label="搜索文章" class="local-search-input" id="local-search-input" placeholder="搜索文章..." type="search"/>
+<div class="local-search-result" id="local-search-result"></div>
+</div>
+</div>
+</aside>
+<div id="mask"></div>
+<!-- #reward -->
+<div id="reward">
+<span class="close"><i class="ri-close-line"></i></span>
+<p class="reward-p"><i class="ri-cup-line"></i>请我喝杯咖啡吧~</p>
+<div class="reward-box">
+<div class="reward-item">
+<img alt="支付宝收款码" class="reward-img" src="/images/zfb.jpeg"/>
+<span class="reward-type">支付宝</span>
+</div>
+<div class="reward-item">
+<img alt="微信收款码" class="reward-img" src="/images/wx.jpeg"/>
+<span class="reward-type">微信</span>
+</div>
+</div>
+</div>
+<script src="/js/jquery-3.6.0.min.js"></script>
+<script src="/js/lazyload.min.js"></script>
+<!-- Tocbot -->
+<script src="/js/tocbot.min.js"></script>
+<script>
+  tocbot.init({
+    tocSelector: ".tocbot",
+    contentSelector: ".article-entry",
+    headingSelector: "h1, h2, h3, h4, h5, h6",
+    hasInnerContainers: true,
+    scrollSmooth: true,
+    scrollContainer: "main",
+    positionFixedSelector: ".tocbot",
+    positionFixedClass: "is-position-fixed",
+    fixedSidebarOffset: "auto",
+  });
+</script>
+<script src="/dist/main.js"></script>
+<!-- ImageViewer -->
+<!-- Root element of PhotoSwipe. Must have class pswp. -->
+<div aria-hidden="true" class="pswp" role="dialog" tabindex="-1">
+<!-- Background of PhotoSwipe.
+         It's a separate element as animating opacity is faster than rgba(). -->
+<div class="pswp__bg"></div>
+<!-- Slides wrapper with overflow:hidden. -->
+<div class="pswp__scroll-wrap">
+<!-- Container that holds slides.
+            PhotoSwipe keeps only 3 of them in the DOM to save memory.
+            Don't modify these 3 pswp__item elements, data is added later on. -->
+<div class="pswp__container">
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+</div>
+<!-- Default (PhotoSwipeUI_Default) interface on top of sliding area. Can be changed. -->
+<div class="pswp__ui pswp__ui--hidden">
+<div class="pswp__top-bar">
+<!--  Controls are self-explanatory. Order can be changed. -->
+<div class="pswp__counter"></div>
+<button class="pswp__button pswp__button--close" title="Close (Esc)"></button>
+<button class="pswp__button pswp__button--share" style="display:none" title="Share"></button>
+<button class="pswp__button pswp__button--fs" title="Toggle fullscreen"></button>
+<button class="pswp__button pswp__button--zoom" title="Zoom in/out"></button>
+<!-- Preloader demo http://codepen.io/dimsemenov/pen/yyBWoR -->
+<!-- element will get class pswp__preloader--active when preloader is running -->
+<div class="pswp__preloader">
+<div class="pswp__preloader__icn">
+<div class="pswp__preloader__cut">
+<div class="pswp__preloader__donut"></div>
+</div>
+</div>
+</div>
+</div>
+<div class="pswp__share-modal pswp__share-modal--hidden pswp__single-tap">
+<div class="pswp__share-tooltip"></div>
+</div>
+<button class="pswp__button pswp__button--arrow--left" title="Previous (arrow left)">
+</button>
+<button class="pswp__button pswp__button--arrow--right" title="Next (arrow right)">
+</button>
+<div class="pswp__caption">
+<div class="pswp__caption__center"></div>
+</div>
+</div>
+</div>
+</div>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.css" rel="stylesheet"/>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/default-skin/default-skin.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.js"></script>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe-ui-default.min.js"></script>
+<script>
+    function viewer_init() {
+        let pswpElement = document.querySelectorAll('.pswp')[0];
+        let $imgArr = document.querySelectorAll(('.article-entry img:not(.reward-img)'))
+
+        $imgArr.forEach(($em, i) => {
+            $em.onclick = () => {
+                // slider展开状态
+                // todo: 这样不好，后面改成状态
+                if (document.querySelector('.left-col.show')) return
+                let items = []
+                $imgArr.forEach(($em2, i2) => {
+                    let img = $em2.getAttribute('data-idx', i2)
+                    let src = $em2.getAttribute('data-target') || $em2.getAttribute('src')
+                    let title = $em2.getAttribute('alt')
+                    // 获得原图尺寸
+                    const image = new Image()
+                    image.src = src
+                    items.push({
+                        src: src,
+                        w: image.width || $em2.width,
+                        h: image.height || $em2.height,
+                        title: title
+                    })
+                })
+                var gallery = new PhotoSwipe(pswpElement, PhotoSwipeUI_Default, items, {
+                    index: parseInt(i)
+                });
+                gallery.init()
+            }
+        })
+    }
+    viewer_init()
+</script>
+<!-- MathJax -->
+<!-- Katex -->
+<!-- busuanzi  -->
+<script src="/js/busuanzi-2.3.pure.min.js"></script>
+<!-- ClickLove -->
+<!-- ClickBoom1 -->
+<script src="https://cdn.staticfile.org/animejs/3.2.1/anime.min.js"></script>
+<script src="/js/clickBoom1.js"></script>
+<!-- ClickBoom2 -->
+<!-- CodeCopy -->
+<link href="/css/clipboard.css" rel="stylesheet">
+<script src="https://cdn.staticfile.org/clipboard.js/2.0.10/clipboard.min.js"></script>
+<script>
+  function wait(callback, seconds) {
+    var timelag = null;
+    timelag = window.setTimeout(callback, seconds);
+  }
+  !function (e, t, a) {
+    var initCopyCode = function(){
+      var copyHtml = '';
+      copyHtml += '<button class="btn-copy" data-clipboard-snippet="">';
+      copyHtml += '<i class="ri-file-copy-2-line"></i><span>COPY</span>';
+      copyHtml += '</button>';
+      $(".highlight .code pre").before(copyHtml);
+      $(".article pre code").before(copyHtml);
+      var clipboard = new ClipboardJS('.btn-copy', {
+        target: function(trigger) {
+          return trigger.nextElementSibling;
+        }
+      });
+      clipboard.on('success', function(e) {
+        let $btn = $(e.trigger);
+        $btn.addClass('copied');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-checkbox-circle-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPIED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-checkbox-circle-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+      clipboard.on('error', function(e) {
+        e.clearSelection();
+        let $btn = $(e.trigger);
+        $btn.addClass('copy-failed');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-time-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPY FAILED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-time-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+    }
+    initCopyCode();
+  }(window, document);
+</script>
+<!-- CanvasBackground -->
+<script>
+  if (window.mermaid) {
+    mermaid.initialize({ theme: "forest" });
+  }
+</script>
+<style>
+    #music {
+        position: fixed;
+        right: 15px;
+        bottom: 0;
+        z-index: 998;
+    }
+</style>
+</link></div>
+</body>
+</html>

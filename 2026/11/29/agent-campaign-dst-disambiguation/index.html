@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>活动排在凌晨 1:30，Agent 选的是哪一次？ | 艺术码畜</title>
+<meta content="hexo-theme-ayer" name="generator"/>
+<link href="/favicon.ico" rel="shortcut icon"/>
+<link href="/dist/main.css" rel="stylesheet"/>
+<link href="/css/fonts/remixicon.css" rel="stylesheet"/>
+<link href="/css/custom.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/pace/1.2.4/pace.min.js"></script>
+<!-- Global site tag (gtag.js) - Google Analytics -->
+<script async="" src="https://www.googletagmanager.com/gtag/js?id=G-G16F14RTRN"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-G16F14RTRN');
+</script>
+<script>
+var _hmt = _hmt || [];
+(function() {
+	var hm = document.createElement("script");
+	hm.src = "https://hm.baidu.com/hm.js?f5e6c5b5d28b6bff1c9eb1fcf7f6862b";
+	var s = document.getElementsByTagName("script")[0];
+	s.parentNode.insertBefore(hm, s);
+})();
+</script>
+<!-- mermaid -->
+<link href="/atom.xml" rel="alternate" title="艺术码畜" type="application/atom+xml"/>
+<meta content="用 Vue 3、TypeScript 和 Temporal 核对跨境活动时间，识别夏令时的重复时刻和跳过时段，确认后再生成排期回执。" name="description"/><link href="https://mengfeng.github.io/2026/11/29/agent-campaign-dst-disambiguation/" rel="canonical"/><meta content="活动排在凌晨 1:30，Agent 选的是哪一次？" property="og:title"/><meta content="用 Vue 3、TypeScript 和 Temporal 核对跨境活动时间，识别夏令时的重复时刻和跳过时段，确认后再生成排期回执。" property="og:description"/><meta content="https://mengfeng.github.io/2026/11/29/agent-campaign-dst-disambiguation/" property="og:url"/><link href="/css/article-tech.css" rel="stylesheet"/><meta content="https://mengfeng.github.io/images/agent-campaign-dst-disambiguation/cover.webp" property="og:image"/></head>
+<body class="agent-tech">
+<div id="app">
+<canvas class="fireworks"></canvas>
+<style>
+        .fireworks {
+          position: fixed;
+          left: 0;
+          top: 0;
+          z-index: 99999;
+          pointer-events: none;
+        }
+      </style>
+<main class="content on">
+<section class="outer">
+<article class="article article-type-post" data-scroll-reveal="" id="post-2026-11-29-agent-campaign-dst-disambiguation" itemprop="blogPost" itemscope="">
+<div class="article-inner">
+<header class="article-header">
+<h1 class="article-title sea-center" itemprop="name" style="border-left:0">活动排在凌晨 1:30，Agent 选的是哪一次？</h1>
+</header>
+<div class="article-meta"><a class="article-date" href="/2026/11/29/agent-campaign-dst-disambiguation/"><time datetime="2026-11-30T01:54:04.911886Z" itemprop="datePublished">2026-11-29</time></a><div class="article-category"><a class="article-category-link" href="/categories/AI-Agent/">AI Agent</a></div></div>
+<div class="tocbot"></div>
+<div class="article-entry" itemprop="articleBody"><p>运营说“美国东部市场的活动排在 11 月 1 日凌晨 1:30”。Agent 把日期和时间填进表单，页面看起来已经可以确认。可在 2026 年美国东部的夏令时回拨日，墙上的时钟会显示两次 1:30。两次相差一小时，点错就会得到另一个真实开始时刻。</p>
+<p>这篇做一个 Vue 3 + TypeScript 的跨境活动排期预览。Agent 只提供结构化的当地时间建议，应用按市场时区算出候选，运营核对后确认。活动、市场映射和 Agent 回复均为演示数据，确认只在页面内生成回执。</p>
+<p><a href="/examples/agent-campaign-dst-disambiguation/">打开 Vue 交互示例</a> · <a href="/examples/agent-campaign-dst-disambiguation/source.zip">下载完整源码</a></p>
+<figure class="tech-figure"><img alt="手绘机器人指着两座显示相同当地时间的时钟，身后是一条分叉的时间线。" height="1024" src="/images/agent-campaign-dst-disambiguation/cover.webp" width="1536"/><figcaption>图 1　同一个钟面时间可能对应两个真实时刻。以示例页面算出的偏移和 UTC 为准。</figcaption></figure>
+<h2 id="section-1"><a class="headerlink" href="#section-1" title="一、本地日期时间和真实时刻要一起核对"></a><span aria-hidden="true" class="tech-section-number">01</span>本地日期时间和真实时刻要一起核对</h2>
+<p><code>2026-11-01T01:30</code> 是运营在纽约当地看到的日期和时间。调度器最终要执行的是某个绝对时刻，例如 <code>2026-11-01T06:30:00Z</code>。中间还需要知道市场的 IANA 时区，本例为 <code>America/New_York</code>。时区规则按日期给出当时的 UTC 偏移，纽约在回拨前后的偏移分别是 <code>-04:00</code> 和 <code>-05:00</code>。 <a href="https://tc39.es/proposal-temporal/docs/timezone.html">Temporal 时区及夏令时歧义</a></p>
+<table>
+<thead>
+<tr>
+<th>市场与当地时间</th>
+<th>候选 UTC</th>
+<th>页面处理</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>美国东部 2026-11-01 01:30</td>
+<td>05:30Z、06:30Z</td>
+<td>同时显示偏移和 UTC，等待运营选择</td>
+</tr>
+<tr>
+<td>美国东部 2026-03-08 02:30</td>
+<td>无</td>
+<td>提示当地时间不存在，保留输入便于改正</td>
+</tr>
+<tr>
+<td>中国大陆 2026-11-20 09:00</td>
+<td>01:00Z</td>
+<td>显示唯一候选，等运营确认</td>
+</tr>
+</tbody>
+</table>
+<p><code>datetime-local</code> 很适合收集日期和钟面时间。按 HTML 标准，它的值没有时区偏移。页面把市场时区单独显示，解析时显式传入这项配置。运营电脑所在的时区不参与计算。 <a href="https://html.spec.whatwg.org/multipage/input.html#local-date-and-time-state-(type=datetime-local)">HTML 标准 datetime-local</a></p>
+<h2 id="section-2"><a class="headerlink" href="#section-2" title="二、Agent 只提交当前市场的当地时间"></a><span aria-hidden="true" class="tech-section-number">02</span>Agent 只提交当前市场的当地时间</h2>
+<p>演示回复中只有两项业务输入。例如下面这个固定 JSON。</p>
+<div class="tech-code"><div class="tech-code-label">json</div><pre><code class="language-json"><span class="p">{</span>
+<span class="w">  </span><span class="nt">"market"</span><span class="p">:</span><span class="w"> </span><span class="s2">"us-east"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"localStart"</span><span class="p">:</span><span class="w"> </span><span class="s2">"2026-11-01T01:30"</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>在 <code>readSuggestion</code> 中，把回复视为 <code>unknown</code>。先检查对象形状与字段类型，再比对表单当前市场，最后检查日期时间格式。时区来自市场配置。即使回复附带看似合理的时区或偏移，示例也只读取上面的业务输入，按应用配置重新计算。</p>
+<p>市场切换会让旧建议失去上下文。例如运营在中国大陆市场载入美国东部的建议时，页面会提示市场不一致，并清除旧预览。这也适用于真实 Agent 请求的迟到响应。接入异步接口时，可以给每次请求绑定市场和表单版本，回到原市场时仍检查版本，避免旧请求覆盖这次编辑。</p>
+<h2 id="section-3"><a class="headerlink" href="#section-3" title="三、把 earlier 和 later 当作探测"></a><span aria-hidden="true" class="tech-section-number">03</span>把 earlier 和 later 当作探测</h2>
+<p>Temporal 可以指定歧义处理选项。回拨时，<code>earlier</code> 和 <code>later</code> 得到两个真实时刻。跳时期间，它们也能给出两个值，但会把输入移到跳过时段之前或之后。页面要识别哪种情况发生，就把解析结果转回同一市场的当地时间，再和原输入比一次。 <a href="https://tc39.es/proposal-temporal/docs/plaindatetime.html#datetimetozoneddatetime">Temporal PlainDateTime 的时区转换</a> · <a href="https://tc39.es/proposal-temporal/docs/timezone.html#resolving-time-ambiguity-in-temporal">Temporal 的歧义处理</a></p>
+<div class="tech-code"><div class="tech-code-label">ts</div><pre><code class="language-ts"><span class="kd">const</span><span class="w"> </span><span class="nx">earlier</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">local</span><span class="p">.</span><span class="nx">toZonedDateTime</span><span class="p">(</span><span class="nx">zone</span><span class="p">,</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">disambiguation</span><span class="o">:</span><span class="w"> </span><span class="s1">'earlier'</span><span class="w"> </span><span class="p">})</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">later</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">local</span><span class="p">.</span><span class="nx">toZonedDateTime</span><span class="p">(</span><span class="nx">zone</span><span class="p">,</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">disambiguation</span><span class="o">:</span><span class="w"> </span><span class="s1">'later'</span><span class="w"> </span><span class="p">})</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">matching</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="nx">earlier</span><span class="p">,</span><span class="w"> </span><span class="nx">later</span><span class="p">].</span><span class="nx">filter</span><span class="p">(</span><span class="nx">value</span><span class="w"> </span><span class="p">=&gt;</span>
+<span class="w">  </span><span class="nx">value</span><span class="p">.</span><span class="nx">toPlainDateTime</span><span class="p">().</span><span class="nx">equals</span><span class="p">(</span><span class="nx">local</span><span class="p">)</span>
+<span class="p">)</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">utcOptions</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[...</span><span class="ow">new</span><span class="w"> </span><span class="nb">Set</span><span class="p">(</span><span class="nx">matching</span><span class="p">.</span><span class="nx">map</span><span class="p">(</span><span class="nx">value</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="nx">value</span><span class="p">.</span><span class="nx">toInstant</span><span class="p">().</span><span class="nx">toString</span><span class="p">()))]</span>
+</code></pre></div>
+<p>等于原输入的结果才是有效候选。两个结果都回到同一个时刻时，去重后只剩一个。两个结果都回到原本的钟面时间但 UTC 不同时，展示两个选项。两个结果都回不到原输入时，提示跳时并要求重新输入。正式示例保留每一项的 UTC 偏移，方便对照回拨前后的时刻。</p>
+<h2 id="section-4"><a class="headerlink" href="#section-4" title="四、页面把候选、选择和确认分开"></a><span aria-hidden="true" class="tech-section-number">04</span>页面把候选、选择和确认分开</h2>
+<p>Vue 用 <code>computed</code> 从当前市场和当地时间推导候选。回拨分支展示单选项，默认空选。每行同时显示“第几次”、UTC 偏移与 UTC 时刻，运营确认哪一个时间更符合原计划。唯一候选仍然需要点确认。跳时与非法输入分支不提供可确认的时刻。 <a href="https://vuejs.org/guide/essentials/computed.html">Vue 计算属性</a></p>
+<p>改市场会清空当地时间、选项和回执。改当地时间或换模拟建议时也会重置选项与回执。回拨选项从第一次改到第二次时，页面也会清掉旧回执。点确认时，<code>confirmStart</code> 用当前输入重算候选，并检查所选 UTC 是否在当前集合内。这样，页面显示 06:30Z 已确认就有一个具体含义：它对应的是刚才这组输入和运营选择。</p>
+<p>例如选中第二次 1:30 后，演示回执包含 <code>market</code>、<code>localStart</code>、<code>timeZone</code>、<code>offset</code> 和 <code>startAtUtc</code>。调度系统可以使用 <code>startAtUtc</code> 执行一次性任务，旁边保留运营确认时的本地信息，便于复核。</p>
+<h2 id="section-5"><a class="headerlink" href="#section-5" title="五、验证两条最容易误判的链路"></a><span aria-hidden="true" class="tech-section-number">05</span>验证两条最容易误判的链路</h2>
+<ol>
+<li>在美国东部载入回拨建议。应看到 <code>05:30Z</code> 和 <code>06:30Z</code>，确认按钮先保持禁用。选第二次再确认，回执应是 <code>06:30:00Z</code>。改选第一次后，上一张回执应消失。</li>
+<li>载入跳时建议。页面提示“当地没有这个时刻”，保持确认禁用。把输入改成同日 03:30，页面应恢复到唯一时刻并允许确认。</li>
+<li>切到中国大陆后载入美国东部的建议，验证市场不匹配提示。再载入中国大陆的普通时段，回执应是 01:00Z。切回美国东部并载入格式错误的建议，确认按钮应继续禁用。</li>
+</ol>
+<p>离线测试另核对了日期不合法、有意给错 UTC、表单变化后引用旧候选等情况。测试在不同的进程本地时区执行，示例的市场时区仍保持显式一致。</p>
+<h2 id="section-6"><a class="headerlink" href="#section-6" title="六、把示例运行起来"></a><span aria-hidden="true" class="tech-section-number">06</span>把示例运行起来</h2>
+<p>直接打开下载包中的 <code>index.html</code> 可以运行预编译页面。需要更改源码时，安装 Node.js 20 或更新版本后运行下面的命令。</p>
+<div class="tech-code"><div class="tech-code-label">sh</div><pre><code class="language-sh">npm<span class="w"> </span>ci
+npm<span class="w"> </span>run<span class="w"> </span>typecheck
+npm<span class="w"> </span><span class="nb">test</span>
+npm<span class="w"> </span>run<span class="w"> </span>build
+</code></pre></div>
+<p>源码固定了 Vue 和 <code>@js-temporal/polyfill</code> 的依赖版本，浏览器打开编译后的页面即可离线验证。首次安装依赖需要访问 npm。包中的 <code>src/core.ts</code> 负责解析与确认，<code>src/app.ts</code> 负责输入、预览和回执。 <a href="https://github.com/js-temporal/temporal-polyfill">Temporal polyfill 项目</a></p>
+<h2 id="section-7"><a class="headerlink" href="#section-7" title="七、从演示接到实际排期"></a><span aria-hidden="true" class="tech-section-number">07</span>从演示接到实际排期</h2>
+<p>真实调度由服务端在执行前按市场配置和其时区规则重新解析。它可以核对前端提交的当地时间、偏移和 UTC。如果规则更新导致候选变化，就把新的候选还给页面，由运营重新确认。一次性排期可以记录确认的绝对时刻。每周固定在当地 09:00 的周期任务还需要保存当地时间、时区和周期规则，在每次生成计划时计算对应的日期与偏移。 <a href="https://tc39.es/proposal-temporal/docs/timezone.html#ambiguity-caused-by-permanent-changes-to-a-time-zone-definition">Temporal 对时区规则变化的说明</a></p>
+<p>这里的 Agent 提供输入，业务系统决定候选，运营决定用哪一次。三个角色各自留下证据，之后就能解释为什么一条“凌晨 1:30”的建议最终排在 UTC 06:30。</p>
+</div>
+<!-- copyright -->
+<div class="declare">
+<ul class="post-copyright">
+<li>
+<i class="ri-copyright-line"></i>
+<strong>Copyright： </strong>
+
+          Copyright is owned by the author. For commercial reprints, please contact the author for authorization. For non-commercial reprints, please indicate the source.
+
+        </li>
+</ul>
+</div>
+<footer class="article-footer">
+<div class="share-btn">
+<span class="share-sns share-outer">
+<i class="ri-share-forward-line"></i>
+        分享
+      </span>
+<div class="share-wrap">
+<i class="arrow"></i>
+<div class="share-icons">
+<a class="weibo share-sns" data-type="weibo" href="javascript:;">
+<i class="ri-weibo-fill"></i>
+</a>
+<a class="weixin share-sns wxFab" data-type="weixin" href="javascript:;">
+<i class="ri-wechat-fill"></i>
+</a>
+<a class="qq share-sns" data-type="qq" href="javascript:;">
+<i class="ri-qq-fill"></i>
+</a>
+<a class="douban share-sns" data-type="douban" href="javascript:;">
+<i class="ri-douban-line"></i>
+</a>
+<!-- <a class="qzone share-sns" href="javascript:;" data-type="qzone">
+            <i class="icon icon-qzone"></i>
+          </a> -->
+<a class="facebook share-sns" data-type="facebook" href="javascript:;">
+<i class="ri-facebook-circle-fill"></i>
+</a>
+<a class="twitter share-sns" data-type="twitter" href="javascript:;">
+<i class="ri-twitter-fill"></i>
+</a>
+<a class="google share-sns" data-type="google" href="javascript:;">
+<i class="ri-google-fill"></i>
+</a>
+</div>
+</div>
+</div>
+<div class="wx-share-modal">
+<a class="modal-close" href="javascript:;"><i class="ri-close-circle-line"></i></a>
+<p>扫一扫，分享到微信</p>
+<div class="wx-qrcode">
+<img alt="微信分享二维码" src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&amp;data=https%3A%2F%2Fmengfeng.github.io%2F2026%2F11%2F29%2Fagent-campaign-dst-disambiguation%2F"/>
+</div>
+</div>
+<div id="share-mask"></div>
+<ul class="article-tag-list" itemprop="keywords"><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Agent/" rel="tag">Agent</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/%E5%89%8D%E7%AB%AF%E4%B8%9A%E5%8A%A1/" rel="tag">前端业务</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Vue/" rel="tag">Vue</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/TypeScript/" rel="tag">TypeScript</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/%E8%BF%90%E8%90%A5%E5%B7%A5%E4%BD%9C%E5%8F%B0/" rel="tag">运营工作台</a></li></ul>
+</footer>
+</div>
+<nav class="article-nav">
+<a class="article-nav-link" href="/2026/11/29/agent-harness-comparison/">
+<strong class="article-nav-caption">下一篇</strong>
+<div class="article-nav-title">五个经典的编程 Agent Harness 如何设计工具、权限与反馈</div>
+</a>
+</nav>
+<link href="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.js"></script>
+<script src="https://cdn.staticfile.org/blueimp-md5/2.19.0/js/md5.min.js"></script>
+</article>
+</section>
+<footer class="footer">
+<div class="outer">
+<ul>
+<li>
+        Copyrights ©
+        2022-2026
+        <i class="ri-heart-fill heart_icon"></i> alan_mf
+      </li>
+</ul>
+<ul>
+<li>
+</li>
+</ul>
+<ul>
+<li>
+<span aria-label="全站访问统计" class="site-stats" role="group">
+<span class="site-stat"><i aria-hidden="true" class="ri-user-3-fill"></i><span class="site-stat-label">全站访客</span><span class="site-stat-value" id="busuanzi_value_site_uv">—</span></span>
+<span class="site-stat"><i aria-hidden="true" class="ri-eye-fill"></i><span class="site-stat-label">累计浏览</span><span class="site-stat-value" id="busuanzi_value_site_pv">—</span></span>
+<span class="site-stats-status" role="status">统计加载中…</span>
+</span>
+</li>
+</ul>
+<ul>
+</ul>
+<ul>
+</ul>
+<ul>
+<li>
+<!-- cnzz统计 -->
+<script src="https://s9.cnzz.com/z_stat.php?id=1278069914&amp;web_id=1278069914" type="text/javascript"></script>
+</li>
+</ul>
+</div>
+</footer>
+</main>
+<div class="float_btns">
+<div class="totop" id="totop">
+<i class="ri-arrow-up-line"></i>
+</div>
+<div class="todark" id="todark">
+<i class="ri-moon-line"></i>
+</div>
+</div>
+<aside class="sidebar on">
+<button aria-label="切换导航菜单" class="navbar-toggle"></button>
+<nav class="navbar">
+<div class="logo">
+<a href="/"><img alt="艺术码畜" src="/images/ayer-side.svg"/></a>
+</div>
+<ul class="nav nav-main">
+<li class="nav-item">
+<a class="nav-item-link" href="/">主页</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/archives">归档</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/categories">分类</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags">标签</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags/%E6%97%85%E8%A1%8C/">旅行</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="https://www.zcool.com.cn/u/21686563" rel="noopener" target="_blank">摄影</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/friends">友链</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/about">关于我</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/player">播放器</a>
+</li>
+</ul>
+</nav>
+<nav class="navbar navbar-bottom">
+<ul class="nav">
+<li class="nav-item">
+<button aria-label="搜索文章" class="nav-item-link nav-item-search" title="搜索文章" type="button">
+<i aria-hidden="true" class="ri-search-line"></i>
+</button>
+<a class="nav-item-link" href="/atom.xml" target="_blank" title="RSS Feed">
+<i class="ri-rss-line"></i>
+</a>
+</li>
+</ul>
+</nav>
+<div class="search-form-wrap">
+<div class="local-search local-search-plugin">
+<input aria-label="搜索文章" class="local-search-input" id="local-search-input" placeholder="搜索文章..." type="search"/>
+<div class="local-search-result" id="local-search-result"></div>
+</div>
+</div>
+</aside>
+<div id="mask"></div>
+<!-- #reward -->
+<div id="reward">
+<span class="close"><i class="ri-close-line"></i></span>
+<p class="reward-p"><i class="ri-cup-line"></i>请我喝杯咖啡吧~</p>
+<div class="reward-box">
+<div class="reward-item">
+<img alt="支付宝收款码" class="reward-img" src="/images/zfb.jpeg"/>
+<span class="reward-type">支付宝</span>
+</div>
+<div class="reward-item">
+<img alt="微信收款码" class="reward-img" src="/images/wx.jpeg"/>
+<span class="reward-type">微信</span>
+</div>
+</div>
+</div>
+<script src="/js/jquery-3.6.0.min.js"></script>
+<script src="/js/lazyload.min.js"></script>
+<!-- Tocbot -->
+<script src="/js/tocbot.min.js"></script>
+<script>
+  tocbot.init({
+    tocSelector: ".tocbot",
+    contentSelector: ".article-entry",
+    headingSelector: "h1, h2, h3, h4, h5, h6",
+    hasInnerContainers: true,
+    scrollSmooth: true,
+    scrollContainer: "main",
+    positionFixedSelector: ".tocbot",
+    positionFixedClass: "is-position-fixed",
+    fixedSidebarOffset: "auto",
+  });
+</script>
+<script src="/dist/main.js"></script>
+<!-- ImageViewer -->
+<!-- Root element of PhotoSwipe. Must have class pswp. -->
+<div aria-hidden="true" class="pswp" role="dialog" tabindex="-1">
+<!-- Background of PhotoSwipe.
+         It's a separate element as animating opacity is faster than rgba(). -->
+<div class="pswp__bg"></div>
+<!-- Slides wrapper with overflow:hidden. -->
+<div class="pswp__scroll-wrap">
+<!-- Container that holds slides.
+            PhotoSwipe keeps only 3 of them in the DOM to save memory.
+            Don't modify these 3 pswp__item elements, data is added later on. -->
+<div class="pswp__container">
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+</div>
+<!-- Default (PhotoSwipeUI_Default) interface on top of sliding area. Can be changed. -->
+<div class="pswp__ui pswp__ui--hidden">
+<div class="pswp__top-bar">
+<!--  Controls are self-explanatory. Order can be changed. -->
+<div class="pswp__counter"></div>
+<button class="pswp__button pswp__button--close" title="Close (Esc)"></button>
+<button class="pswp__button pswp__button--share" style="display:none" title="Share"></button>
+<button class="pswp__button pswp__button--fs" title="Toggle fullscreen"></button>
+<button class="pswp__button pswp__button--zoom" title="Zoom in/out"></button>
+<!-- Preloader demo http://codepen.io/dimsemenov/pen/yyBWoR -->
+<!-- element will get class pswp__preloader--active when preloader is running -->
+<div class="pswp__preloader">
+<div class="pswp__preloader__icn">
+<div class="pswp__preloader__cut">
+<div class="pswp__preloader__donut"></div>
+</div>
+</div>
+</div>
+</div>
+<div class="pswp__share-modal pswp__share-modal--hidden pswp__single-tap">
+<div class="pswp__share-tooltip"></div>
+</div>
+<button class="pswp__button pswp__button--arrow--left" title="Previous (arrow left)">
+</button>
+<button class="pswp__button pswp__button--arrow--right" title="Next (arrow right)">
+</button>
+<div class="pswp__caption">
+<div class="pswp__caption__center"></div>
+</div>
+</div>
+</div>
+</div>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.css" rel="stylesheet"/>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/default-skin/default-skin.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.js"></script>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe-ui-default.min.js"></script>
+<script>
+    function viewer_init() {
+        let pswpElement = document.querySelectorAll('.pswp')[0];
+        let $imgArr = document.querySelectorAll(('.article-entry img:not(.reward-img)'))
+
+        $imgArr.forEach(($em, i) => {
+            $em.onclick = () => {
+                // slider展开状态
+                // todo: 这样不好，后面改成状态
+                if (document.querySelector('.left-col.show')) return
+                let items = []
+                $imgArr.forEach(($em2, i2) => {
+                    let img = $em2.getAttribute('data-idx', i2)
+                    let src = $em2.getAttribute('data-target') || $em2.getAttribute('src')
+                    let title = $em2.getAttribute('alt')
+                    // 获得原图尺寸
+                    const image = new Image()
+                    image.src = src
+                    items.push({
+                        src: src,
+                        w: image.width || $em2.width,
+                        h: image.height || $em2.height,
+                        title: title
+                    })
+                })
+                var gallery = new PhotoSwipe(pswpElement, PhotoSwipeUI_Default, items, {
+                    index: parseInt(i)
+                });
+                gallery.init()
+            }
+        })
+    }
+    viewer_init()
+</script>
+<!-- MathJax -->
+<!-- Katex -->
+<!-- busuanzi  -->
+<script src="/js/busuanzi-2.3.pure.min.js"></script>
+<!-- ClickLove -->
+<!-- ClickBoom1 -->
+<script src="https://cdn.staticfile.org/animejs/3.2.1/anime.min.js"></script>
+<script src="/js/clickBoom1.js"></script>
+<!-- ClickBoom2 -->
+<!-- CodeCopy -->
+<link href="/css/clipboard.css" rel="stylesheet">
+<script src="https://cdn.staticfile.org/clipboard.js/2.0.10/clipboard.min.js"></script>
+<script>
+  function wait(callback, seconds) {
+    var timelag = null;
+    timelag = window.setTimeout(callback, seconds);
+  }
+  !function (e, t, a) {
+    var initCopyCode = function(){
+      var copyHtml = '';
+      copyHtml += '<button class="btn-copy" data-clipboard-snippet="">';
+      copyHtml += '<i class="ri-file-copy-2-line"></i><span>COPY</span>';
+      copyHtml += '</button>';
+      $(".highlight .code pre").before(copyHtml);
+      $(".article pre code").before(copyHtml);
+      var clipboard = new ClipboardJS('.btn-copy', {
+        target: function(trigger) {
+          return trigger.nextElementSibling;
+        }
+      });
+      clipboard.on('success', function(e) {
+        let $btn = $(e.trigger);
+        $btn.addClass('copied');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-checkbox-circle-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPIED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-checkbox-circle-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+      clipboard.on('error', function(e) {
+        e.clearSelection();
+        let $btn = $(e.trigger);
+        $btn.addClass('copy-failed');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-time-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPY FAILED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-time-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+    }
+    initCopyCode();
+  }(window, document);
+</script>
+<!-- CanvasBackground -->
+<script>
+  if (window.mermaid) {
+    mermaid.initialize({ theme: "forest" });
+  }
+</script>
+<style>
+    #music {
+        position: fixed;
+        right: 15px;
+        bottom: 0;
+        z-index: 998;
+    }
+</style>
+</link></div>
+</body>
+</html>

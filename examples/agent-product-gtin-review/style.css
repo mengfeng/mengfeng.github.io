@@ -1,0 +1,25 @@
+:root { color-scheme: light; font-family: system-ui, -apple-system, sans-serif; background: #f5f1e8; color: #243630; line-height: 1.6; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { width: min(100% - 32px, 790px); margin: 27px auto 46px; }
+header { border-top: 5px solid #286354; margin-bottom: 17px; padding: 15px 0 6px; }
+header p { color: #496155; margin: 4px 0; }
+.label { font-weight: 700; }
+h1 { font-size: clamp(1.75rem,5.7vw,2.65rem); line-height: 1.18; margin: 7px 0; }
+h2 { font-size: 1.23rem; margin: 0 0 10px; }
+.panel { background: #fffdf6; border: 1px solid #bacabf; padding: 16px; min-width: 0; }
+.controls { display: grid; grid-template-columns: 1fr 1.5fr auto; gap: 12px; align-items: end; }
+label { font-weight: 650; min-width: 0; }
+button,select { font: inherit; min-height: 42px; border-radius: 4px; }
+select { display: block; margin-top: 5px; border: 1px solid #789389; background: #fff; color: inherit; padding: 6px; width: 100%; }
+button { border: 1px solid #286354; background: #286354; color: white; cursor: pointer; padding: 6px 11px; }
+button:disabled { border-color: #b6c4ba; background: #e4ece5; color: #516057; cursor: default; }
+:focus-visible { outline: 3px solid #a25c28; outline-offset: 3px; }
+.columns { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 13px; margin-top: 13px; }
+p { margin: 7px 0; }
+dl { margin: 0; }
+dt { font-weight: 650; }
+dd { margin: 0 0 7px; }
+code { overflow-wrap: anywhere; font-size: 1.05em; background: #ecf2e9; padding: 2px 5px; }
+[data-testid="review"] { min-height: 57px; }
+@media (max-width: 540px) { .columns { grid-template-columns: minmax(0,1fr); } .controls { grid-template-columns: 1fr 1.3fr; } .controls button { grid-column: 1 / -1; } }

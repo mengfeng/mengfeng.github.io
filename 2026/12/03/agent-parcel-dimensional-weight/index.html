@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>包裹只有 1.3 kg，Agent 为什么试算出 5 kg？ | 艺术码畜</title>
+<meta content="hexo-theme-ayer" name="generator"/>
+<link href="/favicon.ico" rel="shortcut icon"/>
+<link href="/dist/main.css" rel="stylesheet"/>
+<link href="/css/fonts/remixicon.css" rel="stylesheet"/>
+<link href="/css/custom.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/pace/1.2.4/pace.min.js"></script>
+<!-- Global site tag (gtag.js) - Google Analytics -->
+<script async="" src="https://www.googletagmanager.com/gtag/js?id=G-G16F14RTRN"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-G16F14RTRN');
+</script>
+<script>
+var _hmt = _hmt || [];
+(function() {
+	var hm = document.createElement("script");
+	hm.src = "https://hm.baidu.com/hm.js?f5e6c5b5d28b6bff1c9eb1fcf7f6862b";
+	var s = document.getElementsByTagName("script")[0];
+	s.parentNode.insertBefore(hm, s);
+})();
+</script>
+<!-- mermaid -->
+<link href="/atom.xml" rel="alternate" title="艺术码畜" type="application/atom+xml"/>
+<meta content="用 Vue 3 和 TypeScript 核对外箱尺寸和单位，在两套演示服务规则下解释计费重。" name="description"/><link href="https://mengfeng.github.io/2026/12/03/agent-parcel-dimensional-weight/" rel="canonical"/><meta content="包裹只有 1.3 kg，Agent 为什么试算出 5 kg？" property="og:title"/><meta content="用 Vue 3 和 TypeScript 核对外箱尺寸和单位，在两套演示服务规则下解释计费重。" property="og:description"/><meta content="https://mengfeng.github.io/2026/12/03/agent-parcel-dimensional-weight/" property="og:url"/><link href="/css/article-tech.css" rel="stylesheet"/><meta content="https://mengfeng.github.io/images/agent-parcel-dimensional-weight/cover.webp" property="og:image"/></head>
+<body class="agent-tech">
+<div id="app">
+<canvas class="fireworks"></canvas>
+<style>
+        .fireworks {
+          position: fixed;
+          left: 0;
+          top: 0;
+          z-index: 99999;
+          pointer-events: none;
+        }
+      </style>
+<main class="content on">
+<section class="outer">
+<article class="article article-type-post" data-scroll-reveal="" id="post-2026-12-03-agent-parcel-dimensional-weight" itemprop="blogPost" itemscope="">
+<div class="article-inner">
+<header class="article-header">
+<h1 class="article-title sea-center" itemprop="name" style="border-left:0">包裹只有 1.3 kg，Agent 为什么试算出 5 kg？</h1>
+</header>
+<div class="article-meta"><a class="article-date" href="/2026/12/03/agent-parcel-dimensional-weight/"><time datetime="2026-12-04T00:51:09.960719Z" itemprop="datePublished">2026-12-03</time></a><div class="article-category"><a class="article-category-link" href="/categories/AI-Agent/">AI Agent</a></div></div>
+<div class="tocbot"></div>
+<div class="article-entry" itemprop="articleBody"><p>仓库称出一箱货只有 1.3 kg，发货页却显示按 5 kg 计费。运营想问的通常是「秤有问题吗？」和「这 5 kg 从哪来？」如果 Agent 只回答「运费以系统为准」，运营既无法核对计算，也不知道该重称、重测还是改用另一项服务。</p>
+<p>这篇用 Vue 3 + TypeScript 做一个包裹计费重试算。Agent 从包装资料提取外箱长宽高，应用读取称重记录和服务规则，最后把三个容易混淆的值展示出来。示例使用固定模拟响应、虚构包裹和规则，全程离线运行。结果是计费重，页面没有接入承运商实时报价。</p>
+<p><a href="/examples/agent-parcel-dimensional-weight/">打开 Vue 交互示例</a> · <a href="/examples/agent-parcel-dimensional-weight/source.zip">下载完整源码</a></p>
+<figure class="tech-figure"><img alt="手绘机器人用卷尺量一只放在秤上的大纸箱。" height="1024" src="/images/agent-parcel-dimensional-weight/cover.webp" width="1536"/><figcaption>图 1　秤告诉我们箱子多重，外箱尺寸告诉我们它占多少空间。</figcaption></figure>
+<h2 id="section-1"><a class="headerlink" href="#section-1" title="先把实重、体积重和计费重摆在一起"></a>先把实重、体积重和计费重摆在一起</h2>
+<p>实重来自秤。体积重把包裹占用的空间折算为重量，例如按厘米量出长宽高，计算立方厘米，再按服务指定的除数换算成千克。计费重是服务用于计价的重量，常见做法是取实重和体积重较大的一项，再按规定进位。FedEx 的官方示例说明体积重除数会随服务变化。UPS 德国包裹说明还示范了尺寸整厘米处理与重量按半公斤进位。这些都是各自服务的规则。 <a href="https://www.fedex.com/en-nl/how-to/calculate-costs/dimensional-weight.html">FedEx 体积重说明</a> · <a href="https://www.ups.com/de/en/support/shipping-support/shipping-dimensions-weight">UPS 德国包裹尺寸和重量说明</a></p>
+<p>示例只比较一个矩形包裹。演示标准服务用除数 5000，每 0.5 kg 一档。经济服务用除数 6000，每 1 kg 一档。两项规则均采用输入的实际毫米精度，不单独舍入边长。服务名和参数组合只是用于演示差异。用同一个外箱 40 × 30 × 20 cm、实重 1.3 kg 试算，会出现下面两行。</p>
+<table>
+<thead>
+<tr>
+<th>演示服务</th>
+<th style="text-align:right">体积重</th>
+<th style="text-align:right">计费重</th>
+<th>依据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>标准</td>
+<td style="text-align:right">4.8 kg</td>
+<td style="text-align:right">5 kg</td>
+<td>体积重较大，向上取到 0.5 kg 的倍数</td>
+</tr>
+<tr>
+<td>经济</td>
+<td style="text-align:right">4 kg</td>
+<td style="text-align:right">4 kg</td>
+<td>体积重较大，已是 1 kg 的倍数</td>
+</tr>
+</tbody>
+</table>
+<p>把箱子换为 20 × 12 × 10 cm，标准服务体积重变成 0.48 kg。此时实重 1.3 kg 较大，最终进到 1.5 kg。这样的反例可以防止实现写成固定使用体积重，也让读者看到大箱和小箱的差别究竟出在哪里。</p>
+<h2 id="section-2"><a class="headerlink" href="#section-2" title="给 Agent 的交接只包括可复核的测量"></a>给 Agent 的交接只包括可复核的测量</h2>
+<p>仓库管理页已经选定包裹 <code>PKG-101</code>。尺寸提取工具交回候选，页面再独立读取这个包裹的秤重和服务配置。候选里无需携带计算结果。</p>
+<div class="tech-code"><div class="tech-code-label">json</div><pre><code class="language-json"><span class="p">{</span>
+<span class="w">  </span><span class="nt">"parcelId"</span><span class="p">:</span><span class="w"> </span><span class="s2">"PKG-101"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"unit"</span><span class="p">:</span><span class="w"> </span><span class="s2">"cm"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"length"</span><span class="p">:</span><span class="w"> </span><span class="mi">40</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"width"</span><span class="p">:</span><span class="w"> </span><span class="mi">30</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"height"</span><span class="p">:</span><span class="w"> </span><span class="mi">20</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>外层入参先当作 <code>unknown</code> 处理。包裹标识需和当前页面一致，<code>unit</code> 只接受 <code>cm</code> 或 <code>mm</code>，长宽高为大于零的安全整数。示例限制每边不超过 3 米，称重必须为 1 到 100000 克的整数。尺寸缺单位、少一条边或大于范围都会停止试算。如果读到带小数的厘米原文，实际接入时应按接口约定转换到可表示的毫米，保留原文供核对，或者让用户选择测量精度。示例直接拒绝非整数输入。</p>
+<p>为什么不能看到 <code>40 × 30 × 20</code> 就补上厘米？因为如果资料实际写的是毫米，这个猜测会把每条边放大十倍，使体积变为原来的千倍。有时模型能输出一个看似合理的单位，但页面依靠结构校验只能判断它合法。要确认单位与包装相符，运营还要能回看提取来源和重新测量。真实系统可以把页码、字段定位和截图区域附在候选上，页面展示时仍按已授权资料的访问范围取原文。</p>
+<h2 id="section-3"><a class="headerlink" href="#section-3" title="先换单位，再比较，最后按步长进位"></a>先换单位，再比较，最后按步长进位</h2>
+<p>核心函数把尺寸统一到毫米后相乘，得到整数立方毫米。除数 <code>divisor</code> 的单位为 cm³/kg。1 cm³ 等于 1000 mm³，1 kg 等于 1000 g，因此「立方毫米 ÷ 除数」得到体积重克数。产品页面可以把克数格式化为 kg，试算比较用原始比值。</p>
+<div class="tech-code"><div class="tech-code-label">ts</div><pre><code class="language-ts"><span class="kd">const</span><span class="w"> </span><span class="nx">actualScaled</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">actualGrams</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="nx">divisor</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">larger</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">Math</span><span class="p">.</span><span class="nx">max</span><span class="p">(</span><span class="nx">actualScaled</span><span class="p">,</span><span class="w"> </span><span class="nx">volumeMm3</span><span class="p">)</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">steps</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">Math</span><span class="p">.</span><span class="nx">ceil</span><span class="p">(</span><span class="nx">larger</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="p">(</span><span class="nx">divisor</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="nx">stepGrams</span><span class="p">))</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">billableGrams</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">steps</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="nx">stepGrams</span>
+</code></pre></div>
+<p>先把实重也乘以除数，就能用整数直接比较 <code>actualScaled</code> 和 <code>volumeMm3</code>。代码以最大值计算需要占多少个计费步长。比如 501 × 200 × 100 mm 的体积重为 2004 g，若在界面上只保留两位小数，会看起来像 2.00 kg。用展示文本再算可能报成 2 kg。示例以原始体积计算，标准服务会给出 2.5 kg。实际系统也可在数值旁标注展示精度，避免四舍五入让决定看起来难以解释。</p>
+<p>示例用前面的范围限制让体积和乘积留在 JavaScript 安全整数范围内。接入允许小数边长、多个包裹或非公制数据的服务时，应先明确精度和聚合次序，再决定需要定点数还是十进制运算。FedEx 美国站的说明使用英寸和磅，并规定边长如何取整，足以说明换市场时仅替换除数会遗漏规则。 <a href="https://www.fedex.com/en-us/shipping/packaging/what-is-dimensional-weight.html">FedEx 美国体积重和边长取整</a></p>
+<h2 id="section-4"><a class="headerlink" href="#section-4" title="页面怎么处理规则变化和不完整候选"></a>页面怎么处理规则变化和不完整候选</h2>
+<p>换尺寸建议时，页面清空上一次结果，直到用户再次点「检查并试算」。这样一条缺单位的候选不会旁边挂着旧的 5 kg。换服务时，如果当前候选已检查，Vue 的 <code>computed</code> 用同一候选和当前规则重新算。规则卡片显示服务编号、除数和步长，结果同时显示候选原单位、实重、体积重及取较大值的理由。</p>
+<table>
+<thead>
+<tr>
+<th>状态</th>
+<th>页面行为</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>包裹标识不同</td>
+<td>提示候选来自另一件包裹，清空结果</td>
+</tr>
+<tr>
+<td>缺单位或尺寸为 0</td>
+<td>指明待补字段范围，要求回看资料</td>
+</tr>
+<tr>
+<td>称重或计费规则取不到</td>
+<td>停止试算，提示重新称量或选服务</td>
+</tr>
+<tr>
+<td>参数齐全且通过校验</td>
+<td>显示计费重和决定它的测量依据</td>
+</tr>
+</tbody>
+</table>
+<p>如果以后接入异步工具，可让响应绑定发起请求时的包裹标识和测量版本。举例说，仓库重新打包后，包裹编号可能不变，但秤重和尺寸已经不同。此时只校验编号会允许旧测量混进新报价。服务端也应按当前服务、合同版本、计费区域和规则时间计算权威结果，并在绑定面单前复查。最低计费重量、超限附加费和多包裹汇总规则需要在各自的服务配置中处理。示例的 5 kg 无法推出实际运费。</p>
+<h2 id="section-5"><a class="headerlink" href="#section-5" title="跑一遍成功和失败情形"></a>跑一遍成功和失败情形</h2>
+<ol>
+<li>打开示例，选择大纸箱的厘米输入，标准服务点试算。检查体积重 4.8 kg、计费重 5 kg，以及页面依据。</li>
+<li>换为同一个箱子的毫米记录，先看到旧结果清空，再试算得到 5 kg。切到经济服务，结果应立即变为 4 kg。</li>
+<li>切回标准服务，选择紧凑纸箱。体积重降为 0.48 kg，按实重试算为 1.5 kg。</li>
+<li>分别尝试缺单位、高度为零和旧包裹记录。每次应显示具体原因，并隐藏计费结果。</li>
+</ol>
+<p>源码 ZIP 内的 <code>index.html</code> 双击即可打开。需要修改时，用 Node.js 20 或更新版本运行以下命令。首次获取依赖需要 npm 网络，依赖齐全后可离线运行类型检查、测试和构建。</p>
+<div class="tech-code"><div class="tech-code-label">sh</div><pre><code class="language-sh">npm<span class="w"> </span>ci
+npm<span class="w"> </span>run<span class="w"> </span>typecheck
+npm<span class="w"> </span><span class="nb">test</span>
+npm<span class="w"> </span>run<span class="w"> </span>build
+</code></pre></div>
+<p><code>src/core.ts</code> 是可离线验证的计费规则，<code>src/app.ts</code> 是预览界面。把这两处改动分开，既便于回放固定的包裹案例，也能让运营从页面上确认结果用的是哪份测量和哪项规则。</p>
+</div>
+<!-- copyright -->
+<div class="declare">
+<ul class="post-copyright">
+<li>
+<i class="ri-copyright-line"></i>
+<strong>Copyright： </strong>
+
+          Copyright is owned by the author. For commercial reprints, please contact the author for authorization. For non-commercial reprints, please indicate the source.
+
+        </li>
+</ul>
+</div>
+<footer class="article-footer">
+<div class="share-btn">
+<span class="share-sns share-outer">
+<i class="ri-share-forward-line"></i>
+        分享
+      </span>
+<div class="share-wrap">
+<i class="arrow"></i>
+<div class="share-icons">
+<a class="weibo share-sns" data-type="weibo" href="javascript:;">
+<i class="ri-weibo-fill"></i>
+</a>
+<a class="weixin share-sns wxFab" data-type="weixin" href="javascript:;">
+<i class="ri-wechat-fill"></i>
+</a>
+<a class="qq share-sns" data-type="qq" href="javascript:;">
+<i class="ri-qq-fill"></i>
+</a>
+<a class="douban share-sns" data-type="douban" href="javascript:;">
+<i class="ri-douban-line"></i>
+</a>
+<!-- <a class="qzone share-sns" href="javascript:;" data-type="qzone">
+            <i class="icon icon-qzone"></i>
+          </a> -->
+<a class="facebook share-sns" data-type="facebook" href="javascript:;">
+<i class="ri-facebook-circle-fill"></i>
+</a>
+<a class="twitter share-sns" data-type="twitter" href="javascript:;">
+<i class="ri-twitter-fill"></i>
+</a>
+<a class="google share-sns" data-type="google" href="javascript:;">
+<i class="ri-google-fill"></i>
+</a>
+</div>
+</div>
+</div>
+<div class="wx-share-modal">
+<a class="modal-close" href="javascript:;"><i class="ri-close-circle-line"></i></a>
+<p>扫一扫，分享到微信</p>
+<div class="wx-qrcode">
+<img alt="微信分享二维码" src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&amp;data=https%3A%2F%2Fmengfeng.github.io%2F2026%2F12%2F03%2Fagent-parcel-dimensional-weight%2F"/>
+</div>
+</div>
+<div id="share-mask"></div>
+<ul class="article-tag-list" itemprop="keywords"><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Agent/" rel="tag">Agent</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/%E5%89%8D%E7%AB%AF%E4%B8%9A%E5%8A%A1/" rel="tag">前端业务</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Vue/" rel="tag">Vue</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/TypeScript/" rel="tag">TypeScript</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/%E8%BF%90%E8%90%A5%E5%B7%A5%E4%BD%9C%E5%8F%B0/" rel="tag">运营工作台</a></li></ul>
+</footer>
+</div>
+<nav class="article-nav">
+<a class="article-nav-link" href="/2026/12/02/agent-product-gtin-review/">
+<strong class="article-nav-caption">下一篇</strong>
+<div class="article-nav-title">Agent 填商品条码，为什么不能把前导零吞掉？</div>
+</a>
+</nav>
+<link href="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.js"></script>
+<script src="https://cdn.staticfile.org/blueimp-md5/2.19.0/js/md5.min.js"></script>
+</article>
+</section>
+<footer class="footer">
+<div class="outer">
+<ul>
+<li>
+        Copyrights ©
+        2022-2026
+        <i class="ri-heart-fill heart_icon"></i> alan_mf
+      </li>
+</ul>
+<ul>
+<li>
+</li>
+</ul>
+<ul>
+<li>
+<span aria-label="全站访问统计" class="site-stats" role="group">
+<span class="site-stat"><i aria-hidden="true" class="ri-user-3-fill"></i><span class="site-stat-label">全站访客</span><span class="site-stat-value" id="busuanzi_value_site_uv">—</span></span>
+<span class="site-stat"><i aria-hidden="true" class="ri-eye-fill"></i><span class="site-stat-label">累计浏览</span><span class="site-stat-value" id="busuanzi_value_site_pv">—</span></span>
+<span class="site-stats-status" role="status">统计加载中…</span>
+</span>
+</li>
+</ul>
+<ul>
+</ul>
+<ul>
+</ul>
+<ul>
+<li>
+<!-- cnzz统计 -->
+<script src="https://s9.cnzz.com/z_stat.php?id=1278069914&amp;web_id=1278069914" type="text/javascript"></script>
+</li>
+</ul>
+</div>
+</footer>
+</main>
+<div class="float_btns">
+<div class="totop" id="totop">
+<i class="ri-arrow-up-line"></i>
+</div>
+<div class="todark" id="todark">
+<i class="ri-moon-line"></i>
+</div>
+</div>
+<aside class="sidebar on">
+<button aria-label="切换导航菜单" class="navbar-toggle"></button>
+<nav class="navbar">
+<div class="logo">
+<a href="/"><img alt="艺术码畜" src="/images/ayer-side.svg"/></a>
+</div>
+<ul class="nav nav-main">
+<li class="nav-item">
+<a class="nav-item-link" href="/">主页</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/archives">归档</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/categories">分类</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags">标签</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags/%E6%97%85%E8%A1%8C/">旅行</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="https://www.zcool.com.cn/u/21686563" rel="noopener" target="_blank">摄影</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/friends">友链</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/about">关于我</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/player">播放器</a>
+</li>
+</ul>
+</nav>
+<nav class="navbar navbar-bottom">
+<ul class="nav">
+<li class="nav-item">
+<button aria-label="搜索文章" class="nav-item-link nav-item-search" title="搜索文章" type="button">
+<i aria-hidden="true" class="ri-search-line"></i>
+</button>
+<a class="nav-item-link" href="/atom.xml" target="_blank" title="RSS Feed">
+<i class="ri-rss-line"></i>
+</a>
+</li>
+</ul>
+</nav>
+<div class="search-form-wrap">
+<div class="local-search local-search-plugin">
+<input aria-label="搜索文章" class="local-search-input" id="local-search-input" placeholder="搜索文章..." type="search"/>
+<div class="local-search-result" id="local-search-result"></div>
+</div>
+</div>
+</aside>
+<div id="mask"></div>
+<!-- #reward -->
+<div id="reward">
+<span class="close"><i class="ri-close-line"></i></span>
+<p class="reward-p"><i class="ri-cup-line"></i>请我喝杯咖啡吧~</p>
+<div class="reward-box">
+<div class="reward-item">
+<img alt="支付宝收款码" class="reward-img" src="/images/zfb.jpeg"/>
+<span class="reward-type">支付宝</span>
+</div>
+<div class="reward-item">
+<img alt="微信收款码" class="reward-img" src="/images/wx.jpeg"/>
+<span class="reward-type">微信</span>
+</div>
+</div>
+</div>
+<script src="/js/jquery-3.6.0.min.js"></script>
+<script src="/js/lazyload.min.js"></script>
+<!-- Tocbot -->
+<script src="/js/tocbot.min.js"></script>
+<script>
+  tocbot.init({
+    tocSelector: ".tocbot",
+    contentSelector: ".article-entry",
+    headingSelector: "h1, h2, h3, h4, h5, h6",
+    hasInnerContainers: true,
+    scrollSmooth: true,
+    scrollContainer: "main",
+    positionFixedSelector: ".tocbot",
+    positionFixedClass: "is-position-fixed",
+    fixedSidebarOffset: "auto",
+  });
+</script>
+<script src="/dist/main.js"></script>
+<!-- ImageViewer -->
+<!-- Root element of PhotoSwipe. Must have class pswp. -->
+<div aria-hidden="true" class="pswp" role="dialog" tabindex="-1">
+<!-- Background of PhotoSwipe.
+         It's a separate element as animating opacity is faster than rgba(). -->
+<div class="pswp__bg"></div>
+<!-- Slides wrapper with overflow:hidden. -->
+<div class="pswp__scroll-wrap">
+<!-- Container that holds slides.
+            PhotoSwipe keeps only 3 of them in the DOM to save memory.
+            Don't modify these 3 pswp__item elements, data is added later on. -->
+<div class="pswp__container">
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+</div>
+<!-- Default (PhotoSwipeUI_Default) interface on top of sliding area. Can be changed. -->
+<div class="pswp__ui pswp__ui--hidden">
+<div class="pswp__top-bar">
+<!--  Controls are self-explanatory. Order can be changed. -->
+<div class="pswp__counter"></div>
+<button class="pswp__button pswp__button--close" title="Close (Esc)"></button>
+<button class="pswp__button pswp__button--share" style="display:none" title="Share"></button>
+<button class="pswp__button pswp__button--fs" title="Toggle fullscreen"></button>
+<button class="pswp__button pswp__button--zoom" title="Zoom in/out"></button>
+<!-- Preloader demo http://codepen.io/dimsemenov/pen/yyBWoR -->
+<!-- element will get class pswp__preloader--active when preloader is running -->
+<div class="pswp__preloader">
+<div class="pswp__preloader__icn">
+<div class="pswp__preloader__cut">
+<div class="pswp__preloader__donut"></div>
+</div>
+</div>
+</div>
+</div>
+<div class="pswp__share-modal pswp__share-modal--hidden pswp__single-tap">
+<div class="pswp__share-tooltip"></div>
+</div>
+<button class="pswp__button pswp__button--arrow--left" title="Previous (arrow left)">
+</button>
+<button class="pswp__button pswp__button--arrow--right" title="Next (arrow right)">
+</button>
+<div class="pswp__caption">
+<div class="pswp__caption__center"></div>
+</div>
+</div>
+</div>
+</div>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.css" rel="stylesheet"/>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/default-skin/default-skin.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.js"></script>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe-ui-default.min.js"></script>
+<script>
+    function viewer_init() {
+        let pswpElement = document.querySelectorAll('.pswp')[0];
+        let $imgArr = document.querySelectorAll(('.article-entry img:not(.reward-img)'))
+
+        $imgArr.forEach(($em, i) => {
+            $em.onclick = () => {
+                // slider展开状态
+                // todo: 这样不好，后面改成状态
+                if (document.querySelector('.left-col.show')) return
+                let items = []
+                $imgArr.forEach(($em2, i2) => {
+                    let img = $em2.getAttribute('data-idx', i2)
+                    let src = $em2.getAttribute('data-target') || $em2.getAttribute('src')
+                    let title = $em2.getAttribute('alt')
+                    // 获得原图尺寸
+                    const image = new Image()
+                    image.src = src
+                    items.push({
+                        src: src,
+                        w: image.width || $em2.width,
+                        h: image.height || $em2.height,
+                        title: title
+                    })
+                })
+                var gallery = new PhotoSwipe(pswpElement, PhotoSwipeUI_Default, items, {
+                    index: parseInt(i)
+                });
+                gallery.init()
+            }
+        })
+    }
+    viewer_init()
+</script>
+<!-- MathJax -->
+<!-- Katex -->
+<!-- busuanzi  -->
+<script src="/js/busuanzi-2.3.pure.min.js"></script>
+<!-- ClickLove -->
+<!-- ClickBoom1 -->
+<script src="https://cdn.staticfile.org/animejs/3.2.1/anime.min.js"></script>
+<script src="/js/clickBoom1.js"></script>
+<!-- ClickBoom2 -->
+<!-- CodeCopy -->
+<link href="/css/clipboard.css" rel="stylesheet">
+<script src="https://cdn.staticfile.org/clipboard.js/2.0.10/clipboard.min.js"></script>
+<script>
+  function wait(callback, seconds) {
+    var timelag = null;
+    timelag = window.setTimeout(callback, seconds);
+  }
+  !function (e, t, a) {
+    var initCopyCode = function(){
+      var copyHtml = '';
+      copyHtml += '<button class="btn-copy" data-clipboard-snippet="">';
+      copyHtml += '<i class="ri-file-copy-2-line"></i><span>COPY</span>';
+      copyHtml += '</button>';
+      $(".highlight .code pre").before(copyHtml);
+      $(".article pre code").before(copyHtml);
+      var clipboard = new ClipboardJS('.btn-copy', {
+        target: function(trigger) {
+          return trigger.nextElementSibling;
+        }
+      });
+      clipboard.on('success', function(e) {
+        let $btn = $(e.trigger);
+        $btn.addClass('copied');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-checkbox-circle-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPIED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-checkbox-circle-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+      clipboard.on('error', function(e) {
+        e.clearSelection();
+        let $btn = $(e.trigger);
+        $btn.addClass('copy-failed');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-time-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPY FAILED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-time-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+    }
+    initCopyCode();
+  }(window, document);
+</script>
+<!-- CanvasBackground -->
+<script>
+  if (window.mermaid) {
+    mermaid.initialize({ theme: "forest" });
+  }
+</script>
+<style>
+    #music {
+        position: fixed;
+        right: 15px;
+        bottom: 0;
+        z-index: 998;
+    }
+</style>
+</link></div>
+</body>
+</html>

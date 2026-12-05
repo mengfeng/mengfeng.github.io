@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>Agent 帮运营改跨境价格，为什么不能统一除以 100？ | 艺术码畜</title>
+<meta content="hexo-theme-ayer" name="generator"/>
+<link href="/favicon.ico" rel="shortcut icon"/>
+<link href="/dist/main.css" rel="stylesheet"/>
+<link href="/css/fonts/remixicon.css" rel="stylesheet"/>
+<link href="/css/custom.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/pace/1.2.4/pace.min.js"></script>
+<!-- Global site tag (gtag.js) - Google Analytics -->
+<script async="" src="https://www.googletagmanager.com/gtag/js?id=G-G16F14RTRN"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-G16F14RTRN');
+</script>
+<script>
+var _hmt = _hmt || [];
+(function() {
+	var hm = document.createElement("script");
+	hm.src = "https://hm.baidu.com/hm.js?f5e6c5b5d28b6bff1c9eb1fcf7f6862b";
+	var s = document.getElementsByTagName("script")[0];
+	s.parentNode.insertBefore(hm, s);
+})();
+</script>
+<!-- mermaid -->
+<link href="/atom.xml" rel="alternate" title="艺术码畜" type="application/atom+xml"/>
+<meta content="用 Vue 3 和 TypeScript 按币种最小单位解析改价建议，核对站点币种与修订号后再更新本地草稿。" name="description"/><link href="https://mengfeng.github.io/2026/12/05/agent-currency-minor-units/" rel="canonical"/><meta content="Agent 帮运营改跨境价格，为什么不能统一除以 100？" property="og:title"/><meta content="用 Vue 3 和 TypeScript 按币种最小单位解析改价建议，核对站点币种与修订号后再更新本地草稿。" property="og:description"/><meta content="https://mengfeng.github.io/2026/12/05/agent-currency-minor-units/" property="og:url"/><link href="/css/article-tech.css" rel="stylesheet"/><meta content="https://mengfeng.github.io/images/agent-currency-minor-units/cover.webp" property="og:image"/></head>
+<body class="agent-tech">
+<div id="app">
+<canvas class="fireworks"></canvas>
+<style>
+        .fireworks {
+          position: fixed;
+          left: 0;
+          top: 0;
+          z-index: 99999;
+          pointer-events: none;
+        }
+      </style>
+<main class="content on">
+<section class="outer">
+<article class="article article-type-post" data-scroll-reveal="" id="post-2026-12-05-agent-currency-minor-units" itemprop="blogPost" itemscope="">
+<div class="article-inner">
+<header class="article-header">
+<h1 class="article-title sea-center" itemprop="name" style="border-left:0">Agent 帮运营改跨境价格，为什么不能统一除以 100？</h1>
+</header>
+<div class="article-meta"><a class="article-date" href="/2026/12/05/agent-currency-minor-units/"><time datetime="2026-12-05T02:41:46.582471Z" itemprop="datePublished">2026-12-05</time></a><div class="article-category"><a class="article-category-link" href="/categories/AI-Agent/">AI Agent</a></div></div>
+<div class="tocbot"></div>
+<div class="article-entry" itemprop="articleBody"><p>跨境运营让 Agent 帮忙把日本站的一盏台灯降价到 <code>1500</code> 日元。如果后台界面和校验工具一直按美元习惯「先乘以 100 存整数、展示时再除以 100」，界面要么把 <code>1500</code> 存成 <code>150000</code> 展示为 ¥1,500 却把后台整数放大了一百倍，要么把后台传来的 <code>1500</code> 当成 ¥15 直接挂到商品页。两种错法都会把正常降价变成严重的定价事故。</p>
+<p>这篇用 Vue 3 + TypeScript 做一个跨境改价核对台。Agent 只输出十进制价格文本、商品标识、币种和修订号，前端按各站点币种的最小货币单位独立换算成接口整数并展示差额，运营确认后再写入本地演示草稿。示例使用固定模拟响应、虚构商品与站点配置，全程离线运行，不连接真实定价或支付系统。</p>
+<p><a href="/examples/agent-currency-minor-units/">打开 Vue 交互示例</a> · <a href="/examples/agent-currency-minor-units/source.zip">下载完整源码</a></p>
+<figure class="tech-figure"><img alt="手绘机器人站在跨境运营工作台前，对照三块不同刻度槽位的木质标价牌。" height="1024" src="/images/agent-currency-minor-units/cover.webp" width="1536"/><figcaption>图 1　三种木质槽位对应零位、两位与三位最小货币单位，并不是所有币种都按 100 切分。</figcaption></figure>
+<h2 id="section-1"><a class="headerlink" href="#section-1" title="不同币种的最小货币单位并不一样"></a>不同币种的最小货币单位并不一样</h2>
+<p>为了避免浮点数在传输和加减中丢失精度，电商价格和支付接口通常以最小货币单位（minor unit）的整数存储金额。ISO 4217 维护机构 SIX Group 发布的标准表为每种币种定义了常见的小数位数（exponent），最常见是 2 位，但也有 0 位和 3 位。<a href="https://www.six-group.com/en/products-services/financial-information/data-standards.html">SIX ISO 4217 标准说明</a></p>
+<p>以示例里的三种演示站点为例，同样在价格输入框里看到「1500」「19.99」或「12.350」，底层整数的缩放倍数完全不同。Stripe 的货币文档也明确要求按零位、两位和三位小数分别决定是否乘以 <code>1</code>、<code>100</code> 或 <code>1000</code>，如果把零位小数的日元误乘以 <code>100</code>，原本 500 日元的金额会变成 50000 日元。<a href="https://docs.stripe.com/currencies">Stripe 货币与最小单位文档</a></p>
+<table>
+<thead>
+<tr>
+<th>演示站点</th>
+<th>币种代码</th>
+<th style="text-align:right">小数位数</th>
+<th>示例输入</th>
+<th style="text-align:right">接口整数最小单位</th>
+<th>若误按 <code>× 100</code> 处理</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>美国站</td>
+<td><code>USD</code></td>
+<td style="text-align:right">2</td>
+<td><code>19.99</code></td>
+<td style="text-align:right"><code>1999</code></td>
+<td>巧合一致</td>
+</tr>
+<tr>
+<td>日本站</td>
+<td><code>JPY</code></td>
+<td style="text-align:right">0</td>
+<td><code>1500</code></td>
+<td style="text-align:right"><code>1500</code></td>
+<td>放大成 <code>150000</code>（百倍错价）</td>
+</tr>
+<tr>
+<td>科威特站</td>
+<td><code>KWD</code></td>
+<td style="text-align:right">3</td>
+<td><code>12.350</code></td>
+<td style="text-align:right"><code>12350</code></td>
+<td>丢失第 3 位或少算 10 倍</td>
+</tr>
+</tbody>
+</table>
+<p>把这三种币种放进同一个演示工作台，就是为了拆穿「所有币种除以 100」的默认假设。一旦站点切到日本站或中东三位小数站点，写死的 <code>/ 100</code> 和 <code>* 100</code> 就会立刻出错。</p>
+<h2 id="section-2"><a class="headerlink" href="#section-2" title="让 Agent 只交回可核对的十进制原文和版本绑定"></a>让 Agent 只交回可核对的十进制原文和版本绑定</h2>
+<p>运营工作台当前选中的商品是虚构的 <code>SKU-LAMP-09</code>。不同站点各自维护当前价格草稿和递增修订号（<code>revision</code>），例如美国站当前为 <code>2499</code> 美分（<code>rev 4</code>），日本站为 <code>2800</code> 日元（<code>rev 7</code>），科威特站为 <code>9500</code> 费尔（<code>rev 2</code>）。Agent 提出的改价建议长这样：</p>
+<div class="tech-code"><div class="tech-code-label">json</div><pre><code class="language-json"><span class="p">{</span>
+<span class="w">  </span><span class="nt">"skuId"</span><span class="p">:</span><span class="w"> </span><span class="s2">"SKU-LAMP-09"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"currency"</span><span class="p">:</span><span class="w"> </span><span class="s2">"KWD"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"revision"</span><span class="p">:</span><span class="w"> </span><span class="mi">2</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"amountText"</span><span class="p">:</span><span class="w"> </span><span class="s2">"12.350"</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>这里有三个刻意收窄的设计。第一，不让模型自己计算 <code>12350</code> 再交回整数。语言模型对多位数换算和零位/三位小数容易混用习惯，只要由模型直接输出整数最小单位，前端就无法分辨 <code>1500</code> 是运营想卖 1500 日元还是误算了 15.00。由模型保留运营看懂的十进制字符串 <code>amountText</code>，换算交给前端和服务端各自按权威币种表执行，出问题时能直接对照原文。</p>
+<p>第二，要求 <code>amountText</code> 必须是纯十进制字符串，拒绝 JSON 数字类型。在 JavaScript 里直接运行 <code>19.99 * 100</code>，结果是 <code>1998.9999999999998</code>，而不是 <code>1999</code>。一旦业务层允许 <code>number</code> 类型进门，要么遇到浮点尾差，要么在 <code>12.350</code> 上丢掉末尾零，无法看出模型到底有没有按三位小数生成。</p>
+<p>第三，候选必须带上 <code>skuId</code>、<code>currency</code> 和 <code>revision</code>。哪怕运营只是在页面上切了一下站点、或者刚把草稿从 <code>rev 3</code> 保存到 <code>rev 4</code>，基于旧状态生成的建议都不能再套用。</p>
+<h2 id="section-3"><a class="headerlink" href="#section-3" title="用纯字符串解析，拒绝隐式截断和浮点乘法"></a>用纯字符串解析，拒绝隐式截断和浮点乘法</h2>
+<p><code>src/core.ts</code> 先把外层建议当作 <code>unknown</code>，依次检查站点配置、对象形态、<code>skuId</code>、<code>currency</code> 和 <code>revision</code>。全部通过后，再调用 <code>parseAmountToMinor</code> 处理 <code>amountText</code>：</p>
+<div class="tech-code"><div class="tech-code-label">ts</div><pre><code class="language-ts"><span class="kd">const</span><span class="w"> </span><span class="nx">DECIMAL_TEXT</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="sr">/^(0|[1-9]\d*)(?:\.(\d+))?$/</span>
+
+<span class="k">export</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">parseAmountToMinor</span><span class="p">(</span><span class="nx">value</span><span class="o">:</span><span class="w"> </span><span class="kt">unknown</span><span class="p">,</span><span class="w"> </span><span class="nx">minorUnit</span><span class="o">:</span><span class="w"> </span><span class="kt">0</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="mf">2</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="mf">3</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="ow">typeof</span><span class="w"> </span><span class="nx">value</span><span class="w"> </span><span class="o">!==</span><span class="w"> </span><span class="s1">'string'</span><span class="p">)</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">ok</span><span class="o">:</span><span class="w"> </span><span class="kt">false</span><span class="p">,</span><span class="w"> </span><span class="nx">kind</span><span class="o">:</span><span class="w"> </span><span class="s1">'amount-format'</span><span class="w"> </span><span class="p">}</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">match</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">DECIMAL_TEXT</span><span class="p">.</span><span class="nx">exec</span><span class="p">(</span><span class="nx">value</span><span class="p">)</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">!</span><span class="nx">match</span><span class="p">)</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">ok</span><span class="o">:</span><span class="w"> </span><span class="kt">false</span><span class="p">,</span><span class="w"> </span><span class="nx">kind</span><span class="o">:</span><span class="w"> </span><span class="s1">'amount-format'</span><span class="w"> </span><span class="p">}</span>
+
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="p">[,</span><span class="w"> </span><span class="nx">whole</span><span class="p">,</span><span class="w"> </span><span class="nx">fraction</span><span class="p">]</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">match</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">fraction</span><span class="w"> </span><span class="o">!==</span><span class="w"> </span><span class="kc">undefined</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="p">(</span><span class="nx">minorUnit</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="mf">0</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nx">fraction</span><span class="p">.</span><span class="nx">length</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="nx">minorUnit</span><span class="p">))</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">ok</span><span class="o">:</span><span class="w"> </span><span class="kt">false</span><span class="p">,</span><span class="w"> </span><span class="nx">kind</span><span class="o">:</span><span class="w"> </span><span class="s1">'precision'</span><span class="w"> </span><span class="p">}</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">padded</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">(</span><span class="nx">fraction</span><span class="w"> </span><span class="o">??</span><span class="w"> </span><span class="s1">''</span><span class="p">).</span><span class="nx">padEnd</span><span class="p">(</span><span class="nx">minorUnit</span><span class="p">,</span><span class="w"> </span><span class="s1">'0'</span><span class="p">)</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">minorBig</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">BigInt</span><span class="p">(</span><span class="nx">whole</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="nx">padded</span><span class="p">)</span>
+<span class="w">  </span><span class="c1">// 校验非零与安全演示上限后再转为 number</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>这段解析守住了三条常见漏洞。一是用正则把逗号千分位、货币符号（如 <code>$19.99</code>）、负号、前导零（如 <code>019.99</code>）、末尾悬空小数点（如 <code>19.</code>）以及科学计数法全部挡在门外，避免 <code>Number()</code> 或 <code>parseFloat()</code> 悄悄吞掉异常字符。二是遇到小数位数超出 <code>minorUnit</code> 时直接返回 <code>precision</code> 错误，例如日本站收到 <code>1500.50</code>、或美国站收到 <code>19.999</code>，绝不做静默四舍五入或截断，因为改价小数位错了往往说明 Agent 看错了站点或算错了折扣。三是用字符串右补零拼接后转 <code>BigInt</code>，全程不经过二进制浮点乘法，从根本上避开 <code>19.99 * 100</code> 的精度偏差。</p>
+<h2 id="section-4"><a class="headerlink" href="#section-4" title="展示与真实支付网关的边界"></a>展示与真实支付网关的边界</h2>
+<p>审核通过后，界面一方面用标准 <code>Intl.NumberFormat</code> 把最小单位整数还原成当地展示样式（MDN 说明 <code>style: 'currency'</code> 会按币种加载默认小数规则，示例里显式传出 <code>minimumFractionDigits</code> 和 <code>maximumFractionDigits</code> 来对齐演示站点规则），另一方面把<strong>小数位指数</strong>和<strong>接口整数最小单位</strong>并排摆出来让运营核对。<a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/NumberFormat/NumberFormat">MDN Intl.NumberFormat 文档</a></p>
+<table>
+<thead>
+<tr>
+<th>异常状态</th>
+<th>页面行为</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>切换站点或切换改价建议</td>
+<td>立即清空上一次审核结果和写入提示，直到重新检查</td>
+</tr>
+<tr>
+<td>建议指向其他 SKU 或币种</td>
+<td>提示标识或币种不匹配，不展示写入按钮</td>
+</tr>
+<tr>
+<td>建议中的修订号落后于当前草稿</td>
+<td>拦截建议并要求基于最新草稿重新生成</td>
+</tr>
+<tr>
+<td>日元带小数或小数位超限</td>
+<td>指出超出币种允许的最小单位精度，拒绝截断</td>
+</tr>
+<tr>
+<td>金额为数字类型或含符号格式错误</td>
+<td>明确提示需要纯十进制数字字符串，禁止写入</td>
+</tr>
+</tbody>
+</table>
+<p>点击「确认写入本地草稿」时，<code>applyPriceDraft</code> 会再次核对 <code>skuId</code>、<code>currency</code> 和 <code>revision</code>，返回更新后的新草稿并把 <code>revision</code> 加 1。只要修订号递增，刚才那条旧建议如果再点一次检查就会立刻被 <code>revision</code> 校验拦截。</p>
+<p>把这套校验搬到真实生产系统时，还有两处必须留在服务端和支付通道适配层。首先，前端展示规则不能替代下单或改价接口的权威币种表，后端在落库前必须独立按商品所属市场重新校验 <code>minorUnit</code>、最低限价与涨跌幅风控，并要求幂等键与鉴权。其次，个别真实支付渠道在 ISO 4217 之外还有额外约束：例如 Stripe 文档指出，某些三位小数币种（如 <code>KWD</code>）在下游处理中要求最小单位末位为 <code>0</code>，而部分零位小数币种（如 <code>ISK</code>、<code>UGX</code>）在 API 层因历史兼容仍需传两位尾零。本篇离线示例演示的是标准 <code>0 / 2 / 3</code> 位换算和前端校验边界，接入具体通道时应把渠道特例写进服务端适配规则。</p>
+<h2 id="section-5"><a class="headerlink" href="#section-5" title="跑一遍成功和失败情形"></a>跑一遍成功和失败情形</h2>
+<ol>
+<li>打开示例，保持默认「日本站 · 日元 (JPY)」与「日本站降价为 1500 日元」，点击「检查改价建议」，确认小数位指数为 <code>0</code>、接口整数最小单位为 <code>1500</code>、展示为 <code>￥1,500</code>。</li>
+<li>把「演示站点」切到「美国站 · 美元 (USD)」，确认旧审核结果已清空；选择「美国站调价为 19.99 美元」并检查，确认接口整数最小单位为 <code>1999</code>，点击「确认写入本地草稿」后看到当前修订号升为 <code>rev 5</code>；再次点击「检查改价建议」，确认原 <code>rev 4</code> 建议已被拦截。</li>
+<li>点击「重置演示草稿」，切到「科威特站 · 第纳尔 (KWD)」检查 <code>12.350</code>，确认小数位指数为 <code>3</code>、最小单位为 <code>12350</code>。</li>
+<li>切回日本站和美国站，分别测试「日元建议带两位小数 (1500.50)」「美元金额传入数字类型 (19.99)」「美国站旧修订号 (rev 3)」「另一款商品建议 (SKU-LAMP-08)」，每次都应给出具体拦截原因且不提供写入按钮。</li>
+</ol>
+<p>源码 ZIP 内的 <code>index.html</code> 可直接打开体验。需要修改代码时，在 Node.js 20 或更新版本中运行以下命令；首次获取依赖需要 npm 网络，依赖安装完成后即可离线执行类型检查、测试与构建。</p>
+<div class="tech-code"><div class="tech-code-label">sh</div><pre><code class="language-sh">npm<span class="w"> </span>ci
+npm<span class="w"> </span>run<span class="w"> </span>typecheck
+npm<span class="w"> </span><span class="nb">test</span>
+npm<span class="w"> </span>run<span class="w"> </span>build
+</code></pre></div>
+<p><code>src/core.ts</code> 集中了币种最小单位解析、修订号校验和草稿更新逻辑，<code>src/app.ts</code> 负责页面状态与确认交互。把解析逻辑独立成纯函数，既能让 12 项离线测试直接覆盖各种浮点与格式边界，也方便运营在页面上核对每一分钱的换算依据。</p>
+</div>
+<!-- copyright -->
+<div class="declare">
+<ul class="post-copyright">
+<li>
+<i class="ri-copyright-line"></i>
+<strong>Copyright： </strong>
+
+          Copyright is owned by the author. For commercial reprints, please contact the author for authorization. For non-commercial reprints, please indicate the source.
+
+        </li>
+</ul>
+</div>
+<footer class="article-footer">
+<div class="share-btn">
+<span class="share-sns share-outer">
+<i class="ri-share-forward-line"></i>
+        分享
+      </span>
+<div class="share-wrap">
+<i class="arrow"></i>
+<div class="share-icons">
+<a class="weibo share-sns" data-type="weibo" href="javascript:;">
+<i class="ri-weibo-fill"></i>
+</a>
+<a class="weixin share-sns wxFab" data-type="weixin" href="javascript:;">
+<i class="ri-wechat-fill"></i>
+</a>
+<a class="qq share-sns" data-type="qq" href="javascript:;">
+<i class="ri-qq-fill"></i>
+</a>
+<a class="douban share-sns" data-type="douban" href="javascript:;">
+<i class="ri-douban-line"></i>
+</a>
+<!-- <a class="qzone share-sns" href="javascript:;" data-type="qzone">
+            <i class="icon icon-qzone"></i>
+          </a> -->
+<a class="facebook share-sns" data-type="facebook" href="javascript:;">
+<i class="ri-facebook-circle-fill"></i>
+</a>
+<a class="twitter share-sns" data-type="twitter" href="javascript:;">
+<i class="ri-twitter-fill"></i>
+</a>
+<a class="google share-sns" data-type="google" href="javascript:;">
+<i class="ri-google-fill"></i>
+</a>
+</div>
+</div>
+</div>
+<div class="wx-share-modal">
+<a class="modal-close" href="javascript:;"><i class="ri-close-circle-line"></i></a>
+<p>扫一扫，分享到微信</p>
+<div class="wx-qrcode">
+<img alt="微信分享二维码" src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&amp;data=https%3A%2F%2Fmengfeng.github.io%2F2026%2F12%2F05%2Fagent-currency-minor-units%2F"/>
+</div>
+</div>
+<div id="share-mask"></div>
+<ul class="article-tag-list" itemprop="keywords"><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Agent/" rel="tag">Agent</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/%E5%89%8D%E7%AB%AF%E4%B8%9A%E5%8A%A1/" rel="tag">前端业务</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Vue/" rel="tag">Vue</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/TypeScript/" rel="tag">TypeScript</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/%E8%BF%90%E8%90%A5%E5%B7%A5%E4%BD%9C%E5%8F%B0/" rel="tag">运营工作台</a></li></ul>
+</footer>
+</div>
+<nav class="article-nav">
+<a class="article-nav-link" href="/2026/12/03/agent-parcel-dimensional-weight/">
+<strong class="article-nav-caption">下一篇</strong>
+<div class="article-nav-title">包裹只有 1.3 kg，Agent 为什么试算出 5 kg？</div>
+</a>
+</nav>
+<link href="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.js"></script>
+<script src="https://cdn.staticfile.org/blueimp-md5/2.19.0/js/md5.min.js"></script>
+</article>
+</section>
+<footer class="footer">
+<div class="outer">
+<ul>
+<li>
+        Copyrights ©
+        2022-2026
+        <i class="ri-heart-fill heart_icon"></i> alan_mf
+      </li>
+</ul>
+<ul>
+<li>
+</li>
+</ul>
+<ul>
+<li>
+<span aria-label="全站访问统计" class="site-stats" role="group">
+<span class="site-stat"><i aria-hidden="true" class="ri-user-3-fill"></i><span class="site-stat-label">全站访客</span><span class="site-stat-value" id="busuanzi_value_site_uv">—</span></span>
+<span class="site-stat"><i aria-hidden="true" class="ri-eye-fill"></i><span class="site-stat-label">累计浏览</span><span class="site-stat-value" id="busuanzi_value_site_pv">—</span></span>
+<span class="site-stats-status" role="status">统计加载中…</span>
+</span>
+</li>
+</ul>
+<ul>
+</ul>
+<ul>
+</ul>
+<ul>
+<li>
+<!-- cnzz统计 -->
+<script src="https://s9.cnzz.com/z_stat.php?id=1278069914&amp;web_id=1278069914" type="text/javascript"></script>
+</li>
+</ul>
+</div>
+</footer>
+</main>
+<div class="float_btns">
+<div class="totop" id="totop">
+<i class="ri-arrow-up-line"></i>
+</div>
+<div class="todark" id="todark">
+<i class="ri-moon-line"></i>
+</div>
+</div>
+<aside class="sidebar on">
+<button aria-label="切换导航菜单" class="navbar-toggle"></button>
+<nav class="navbar">
+<div class="logo">
+<a href="/"><img alt="艺术码畜" src="/images/ayer-side.svg"/></a>
+</div>
+<ul class="nav nav-main">
+<li class="nav-item">
+<a class="nav-item-link" href="/">主页</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/archives">归档</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/categories">分类</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags">标签</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags/%E6%97%85%E8%A1%8C/">旅行</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="https://www.zcool.com.cn/u/21686563" rel="noopener" target="_blank">摄影</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/friends">友链</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/about">关于我</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/player">播放器</a>
+</li>
+</ul>
+</nav>
+<nav class="navbar navbar-bottom">
+<ul class="nav">
+<li class="nav-item">
+<button aria-label="搜索文章" class="nav-item-link nav-item-search" title="搜索文章" type="button">
+<i aria-hidden="true" class="ri-search-line"></i>
+</button>
+<a class="nav-item-link" href="/atom.xml" target="_blank" title="RSS Feed">
+<i class="ri-rss-line"></i>
+</a>
+</li>
+</ul>
+</nav>
+<div class="search-form-wrap">
+<div class="local-search local-search-plugin">
+<input aria-label="搜索文章" class="local-search-input" id="local-search-input" placeholder="搜索文章..." type="search"/>
+<div class="local-search-result" id="local-search-result"></div>
+</div>
+</div>
+</aside>
+<div id="mask"></div>
+<!-- #reward -->
+<div id="reward">
+<span class="close"><i class="ri-close-line"></i></span>
+<p class="reward-p"><i class="ri-cup-line"></i>请我喝杯咖啡吧~</p>
+<div class="reward-box">
+<div class="reward-item">
+<img alt="支付宝收款码" class="reward-img" src="/images/zfb.jpeg"/>
+<span class="reward-type">支付宝</span>
+</div>
+<div class="reward-item">
+<img alt="微信收款码" class="reward-img" src="/images/wx.jpeg"/>
+<span class="reward-type">微信</span>
+</div>
+</div>
+</div>
+<script src="/js/jquery-3.6.0.min.js"></script>
+<script src="/js/lazyload.min.js"></script>
+<!-- Tocbot -->
+<script src="/js/tocbot.min.js"></script>
+<script>
+  tocbot.init({
+    tocSelector: ".tocbot",
+    contentSelector: ".article-entry",
+    headingSelector: "h1, h2, h3, h4, h5, h6",
+    hasInnerContainers: true,
+    scrollSmooth: true,
+    scrollContainer: "main",
+    positionFixedSelector: ".tocbot",
+    positionFixedClass: "is-position-fixed",
+    fixedSidebarOffset: "auto",
+  });
+</script>
+<script src="/dist/main.js"></script>
+<!-- ImageViewer -->
+<!-- Root element of PhotoSwipe. Must have class pswp. -->
+<div aria-hidden="true" class="pswp" role="dialog" tabindex="-1">
+<!-- Background of PhotoSwipe.
+         It's a separate element as animating opacity is faster than rgba(). -->
+<div class="pswp__bg"></div>
+<!-- Slides wrapper with overflow:hidden. -->
+<div class="pswp__scroll-wrap">
+<!-- Container that holds slides.
+            PhotoSwipe keeps only 3 of them in the DOM to save memory.
+            Don't modify these 3 pswp__item elements, data is added later on. -->
+<div class="pswp__container">
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+</div>
+<!-- Default (PhotoSwipeUI_Default) interface on top of sliding area. Can be changed. -->
+<div class="pswp__ui pswp__ui--hidden">
+<div class="pswp__top-bar">
+<!--  Controls are self-explanatory. Order can be changed. -->
+<div class="pswp__counter"></div>
+<button class="pswp__button pswp__button--close" title="Close (Esc)"></button>
+<button class="pswp__button pswp__button--share" style="display:none" title="Share"></button>
+<button class="pswp__button pswp__button--fs" title="Toggle fullscreen"></button>
+<button class="pswp__button pswp__button--zoom" title="Zoom in/out"></button>
+<!-- Preloader demo http://codepen.io/dimsemenov/pen/yyBWoR -->
+<!-- element will get class pswp__preloader--active when preloader is running -->
+<div class="pswp__preloader">
+<div class="pswp__preloader__icn">
+<div class="pswp__preloader__cut">
+<div class="pswp__preloader__donut"></div>
+</div>
+</div>
+</div>
+</div>
+<div class="pswp__share-modal pswp__share-modal--hidden pswp__single-tap">
+<div class="pswp__share-tooltip"></div>
+</div>
+<button class="pswp__button pswp__button--arrow--left" title="Previous (arrow left)">
+</button>
+<button class="pswp__button pswp__button--arrow--right" title="Next (arrow right)">
+</button>
+<div class="pswp__caption">
+<div class="pswp__caption__center"></div>
+</div>
+</div>
+</div>
+</div>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.css" rel="stylesheet"/>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/default-skin/default-skin.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.js"></script>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe-ui-default.min.js"></script>
+<script>
+    function viewer_init() {
+        let pswpElement = document.querySelectorAll('.pswp')[0];
+        let $imgArr = document.querySelectorAll(('.article-entry img:not(.reward-img)'))
+
+        $imgArr.forEach(($em, i) => {
+            $em.onclick = () => {
+                // slider展开状态
+                // todo: 这样不好，后面改成状态
+                if (document.querySelector('.left-col.show')) return
+                let items = []
+                $imgArr.forEach(($em2, i2) => {
+                    let img = $em2.getAttribute('data-idx', i2)
+                    let src = $em2.getAttribute('data-target') || $em2.getAttribute('src')
+                    let title = $em2.getAttribute('alt')
+                    // 获得原图尺寸
+                    const image = new Image()
+                    image.src = src
+                    items.push({
+                        src: src,
+                        w: image.width || $em2.width,
+                        h: image.height || $em2.height,
+                        title: title
+                    })
+                })
+                var gallery = new PhotoSwipe(pswpElement, PhotoSwipeUI_Default, items, {
+                    index: parseInt(i)
+                });
+                gallery.init()
+            }
+        })
+    }
+    viewer_init()
+</script>
+<!-- MathJax -->
+<!-- Katex -->
+<!-- busuanzi  -->
+<script src="/js/busuanzi-2.3.pure.min.js"></script>
+<!-- ClickLove -->
+<!-- ClickBoom1 -->
+<script src="https://cdn.staticfile.org/animejs/3.2.1/anime.min.js"></script>
+<script src="/js/clickBoom1.js"></script>
+<!-- ClickBoom2 -->
+<!-- CodeCopy -->
+<link href="/css/clipboard.css" rel="stylesheet">
+<script src="https://cdn.staticfile.org/clipboard.js/2.0.10/clipboard.min.js"></script>
+<script>
+  function wait(callback, seconds) {
+    var timelag = null;
+    timelag = window.setTimeout(callback, seconds);
+  }
+  !function (e, t, a) {
+    var initCopyCode = function(){
+      var copyHtml = '';
+      copyHtml += '<button class="btn-copy" data-clipboard-snippet="">';
+      copyHtml += '<i class="ri-file-copy-2-line"></i><span>COPY</span>';
+      copyHtml += '</button>';
+      $(".highlight .code pre").before(copyHtml);
+      $(".article pre code").before(copyHtml);
+      var clipboard = new ClipboardJS('.btn-copy', {
+        target: function(trigger) {
+          return trigger.nextElementSibling;
+        }
+      });
+      clipboard.on('success', function(e) {
+        let $btn = $(e.trigger);
+        $btn.addClass('copied');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-checkbox-circle-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPIED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-checkbox-circle-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+      clipboard.on('error', function(e) {
+        e.clearSelection();
+        let $btn = $(e.trigger);
+        $btn.addClass('copy-failed');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-time-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPY FAILED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-time-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+    }
+    initCopyCode();
+  }(window, document);
+</script>
+<!-- CanvasBackground -->
+<script>
+  if (window.mermaid) {
+    mermaid.initialize({ theme: "forest" });
+  }
+</script>
+<style>
+    #music {
+        position: fixed;
+        right: 15px;
+        bottom: 0;
+        z-index: 998;
+    }
+</style>
+</link></div>
+</body>
+</html>

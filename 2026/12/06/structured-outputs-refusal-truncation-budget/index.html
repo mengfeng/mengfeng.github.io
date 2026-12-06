@@ -1,0 +1,579 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>开启了结构化输出，为什么还是会解析失败？处理模型的拒绝、截断与推理预算 | 艺术码畜</title>
+<meta content="hexo-theme-ayer" name="generator"/>
+<link href="/favicon.ico" rel="shortcut icon"/>
+<link href="/dist/main.css" rel="stylesheet"/>
+<link href="/css/fonts/remixicon.css" rel="stylesheet"/>
+<link href="/css/custom.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/pace/1.2.4/pace.min.js"></script>
+<!-- Global site tag (gtag.js) - Google Analytics -->
+<script async="" src="https://www.googletagmanager.com/gtag/js?id=G-G16F14RTRN"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-G16F14RTRN');
+</script>
+<script>
+var _hmt = _hmt || [];
+(function() {
+	var hm = document.createElement("script");
+	hm.src = "https://hm.baidu.com/hm.js?f5e6c5b5d28b6bff1c9eb1fcf7f6862b";
+	var s = document.getElementsByTagName("script")[0];
+	s.parentNode.insertBefore(hm, s);
+})();
+</script>
+<!-- mermaid -->
+<link href="/atom.xml" rel="alternate" title="艺术码畜" type="application/atom+xml"/>
+<meta content="对照 OpenAI、Claude 与 Gemini 官方结构化输出规范，用 Vue 3 + TypeScript 实现先判拒绝与截断再解析的响应状态机。" name="description"/><link href="https://mengfeng.github.io/2026/12/06/structured-outputs-refusal-truncation-budget/" rel="canonical"/><meta content="开启了结构化输出，为什么还是会解析失败？处理模型的拒绝、截断与推理预算" property="og:title"/><meta content="对照 OpenAI、Claude 与 Gemini 官方结构化输出规范，用 Vue 3 + TypeScript 实现先判拒绝与截断再解析的响应状态机。" property="og:description"/><meta content="https://mengfeng.github.io/2026/12/06/structured-outputs-refusal-truncation-budget/" property="og:url"/><link href="/css/article-tech.css" rel="stylesheet"/><meta content="https://mengfeng.github.io/images/structured-outputs-refusal-truncation-budget/cover.webp" property="og:image"/></head>
+<body class="agent-tech">
+<div id="app">
+<canvas class="fireworks"></canvas>
+<style>
+        .fireworks {
+          position: fixed;
+          left: 0;
+          top: 0;
+          z-index: 99999;
+          pointer-events: none;
+        }
+      </style>
+<main class="content on">
+<section class="outer">
+<article class="article article-type-post" data-scroll-reveal="" id="post-2026-12-06-structured-outputs-refusal-truncation-budget" itemprop="blogPost" itemscope="">
+<div class="article-inner">
+<header class="article-header">
+<h1 class="article-title sea-center" itemprop="name" style="border-left:0">开启了结构化输出，为什么还是会解析失败？处理模型的拒绝、截断与推理预算</h1>
+</header>
+<div class="article-meta"><a class="article-date" href="/2026/12/06/structured-outputs-refusal-truncation-budget/"><time datetime="2026-12-06T01:09:29.619494Z" itemprop="datePublished">2026-12-06</time></a><div class="article-category"><a class="article-category-link" href="/categories/AI-Agent/">AI Agent</a></div></div>
+<div class="tocbot"></div>
+<div class="article-entry" itemprop="articleBody"><p>很多团队把模型接口切到结构化输出（Structured Outputs）之后，都会产生一个错觉：既然在请求里传了 <code>strict: true</code> 或 <code>responseJsonSchema</code>，后端和前端拿到 HTTP 200 响应就可以直接执行 <code>JSON.parse</code>，再也不需要兜底解析失败了。实际上，上线后最常报出来的异常恰恰还是 <code>SyntaxError: Unexpected end of JSON input</code> 或者空内容解析报错。</p>
+<p>问题并不在约束解码（Constrained Decoding）失效，而在于结构化输出只承诺「当模型正常产出业务答案时，词元采样严格服从你的 Schema」。一旦请求在半路撞上安全策略拒绝、最大输出长度截断，或者推理模型的内部思考过程把共享输出额度提前吃光，响应依然会以 HTTP 200 返回，里面却根本不是完整 JSON。这篇文章对照 OpenAI、Anthropic Claude 与 Google Gemini 的官方规范，用 Vue 3 + TypeScript 实现一套先核对终止态与预算、再执行解析和语义校验的响应守卫工作台。文中示例全部使用符合三家接口格式的固定离线模拟响应与虚构工单 <code>TK-2048</code>，不请求真实模型 API，写操作也只更新浏览器内存里的本地演示草稿。</p>
+<p><a href="/examples/structured-outputs-refusal-truncation-budget/">打开 Vue 交互示例</a> · <a href="/examples/structured-outputs-refusal-truncation-budget/source.zip">下载完整源码</a></p>
+<figure class="tech-figure"><img alt="手绘机器人在工作台前核对三道结构化输出闸门与沙漏令牌预算。" height="1024" src="/images/structured-outputs-refusal-truncation-budget/cover.webp" width="1536"/><figcaption>图 1　三道机械闸门与沙漏：正常落槽、安全红牌拦截、以及被沙漏占满托盘而卡在半路的截断。</figcaption></figure>
+<h2 id="section-1"><a class="headerlink" href="#section-1" title="为什么开启了 Schema 约束仍会 HTTP 200 解析失败"></a>为什么开启了 Schema 约束仍会 HTTP 200 解析失败</h2>
+<p>主流模型平台都把结构化输出做到了推理解码层，但安全边界与长度上限永远拥有更高优先级。一旦忽略这两层控制流信号，直接反序列化正文，前端就会把安全说明或半截字符串喂给解析器。</p>
+<table>
+<thead>
+<tr>
+<th>模型平台</th>
+<th>结构化输出配置</th>
+<th>安全拒绝信号</th>
+<th>长度截断信号</th>
+<th>易踩坑点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>OpenAI</td>
+<td><code>response_format</code> 设 <code>json_schema</code> 与 <code>strict: true</code></td>
+<td><code>choices[0].message.refusal</code> 非空，或 <code>content_filter</code></td>
+<td><code>finish_reason === "length"</code></td>
+<td><code>content</code> 为 <code>null</code>，直接解析会抛错</td>
+</tr>
+<tr>
+<td>Anthropic Claude</td>
+<td><code>output_config.format</code> 设 <code>json_schema</code></td>
+<td><code>stop_reason === "refusal"</code>（附 <code>stop_details</code>）</td>
+<td><code>stop_reason === "max_tokens"</code></td>
+<td>拒绝仍返回 HTTP 200，文本块里是自然语言说明</td>
+</tr>
+<tr>
+<td>Google Gemini</td>
+<td><code>response_mime_type</code> 配 <code>response_json_schema</code></td>
+<td><code>promptFeedback.blockReason</code> 或 <code>SAFETY</code> 等终止原因</td>
+<td><code>finishReason === "MAX_TOKENS"</code></td>
+<td>思考与可见输出共享 <code>max_output_tokens</code>，易被思考吃光</td>
+</tr>
+</tbody>
+</table>
+<p>根据 OpenAI 官方结构化输出指南，当请求触发安全拒绝时，API 不会强行塞入符合 Schema 的假数据，而是在消息对象上填充 <code>refusal</code> 字段并把 <code>content</code> 置空；只有同时确认没有 <code>refusal</code> 且 <code>finish_reason</code> 为 <code>"stop"</code>，才能安全读取 JSON。<a href="https://platform.openai.com/docs/guides/structured-outputs">OpenAI Structured Outputs 指南</a></p>
+<p>Claude 的设计思路一致但字段不同。Anthropic 文档明确指出，即使用 <code>output_config.format</code> 启用了约束解码，当安全分类器介入时，Messages API 仍会返回 HTTP 200，只是 <code>stop_reason</code> 变成 <code>"refusal"</code>，正文文本块是普通拒绝说明（同时可伴随 <code>stop_details</code> 类别），而不是 JSON；此外，在多轮对话里遇到 <code>refusal</code> 之后，必须清理或改写触发拒绝的那一轮消息才能继续后续对话。<a href="https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons">Anthropic Claude 停止原因处理指南</a></p>
+<h2 id="section-2"><a class="headerlink" href="#section-2" title="推理预算与共享输出上限的暗坑"></a>推理预算与共享输出上限的暗坑</h2>
+<p>带推理能力的模型（Thinking / Reasoning Models）引入了第二个隐蔽故障源：内部思考 token 往往和最终可见的 JSON 共享同一个输出配额池。</p>
+<p>Google Gemini 官方文档特别提醒，在支持 Thinking 的模型上，<code>max_output_tokens</code> 限制的是<strong>思考 token 与最终可见输出 token 的总和</strong>。如果业务提取本身需要约 160 个可见 JSON token，而开发者沿用习惯把 <code>max_output_tokens</code> 设为 <code>1024</code>，结果模型在复杂工单上花了 <code>980</code> 个 token 做内部推演，留给结构化 JSON 的只剩 <code>44</code> 个 token——刚写到 <code>"action":</code> 就触发 <code>finishReason: "MAX_TOKENS"</code> 被硬生生掐断，SDK 的 <code>.parsed</code> 辅助属性也只能返回 <code>None</code>。<a href="https://ai.google.dev/gemini-api/docs/structured-output">Google Gemini Structured Outputs 文档</a></p>
+<p>Gemini 的 Thinking 文档给出了两条互补的对策：对于需要复杂推理又必须返回 JSON 的场景，要把 <code>max_output_tokens</code> 抬高到足以同时容纳思考配额与完整 JSON；而对于字段抽取、工单分类这类确定性较高的结构化任务，过度推理反而会增加延迟并挤占配额，可以通过配置 <code>thinkingBudget</code>（或在支持级别切换的模型上调低思考等级、甚至关闭思考）把额度让给结构化输出。<a href="https://ai.google.dev/gemini-api/docs/thinking">Google Gemini Thinking 预算与配置文档</a></p>
+<p>此外，Anthropic 在结构化输出文档中还记录了一个容易被忽略的解码细节：即使开启严格 Schema，极少数情况下字符串 <code>enum</code> 或 <code>const</code> 在空格后的大小写仍可能出现轻微漂移（例如 Schema 定义 <code>"high"</code> 却输出 <code>"HIGH"</code>），同时「语法合法不等于语义正确」，模型依然可能产出结构无误但业务逻辑荒谬的内容。<a href="https://platform.claude.com/docs/en/build-with-claude/structured-outputs">Anthropic Claude Structured Outputs 文档</a></p>
+<h2 id="section-3"><a class="headerlink" href="#section-3" title="四步响应守卫流程"></a>四步响应守卫流程</h2>
+<p>为了把三家接口的差异收拢到前端和 BFF 能统一维护的契约里，示例把解析流程拆成四个严格递增的阶段，前一步没通过绝不进入下一步：</p>
+<div class="tech-code"><div class="tech-code-label">Text</div><pre><code class="language-text">原始模型响应 ─▶ [1] 信封抽取与拒绝优先判断（refusal / blockReason）
+                    ├─ 命中拒绝 ─▶ 直接返回 refused，跳过 JSON.parse，标记需清理上下文
+                    ▼
+                [2] 截断与预算检查（length / max_tokens / MAX_TOKENS）
+                    ├─ 命中截断 ─▶ 直接返回 truncated，结合 thinkingTokens 给出调参建议
+                    ├─ 非终态（如 tool_use）─▶ 交由对应分支，拒绝当成最终 JSON
+                    ▼
+                [3] try/catch JSON.parse + 严格 Schema 与枚举大小写归一化
+                    ▼
+                [4] 语义与状态版本校验（工单号、rev 修订号、动作白名单、证据引用存在性）
+                    ▼
+                允许用户点击「确认采纳到本地工单草稿」
+</code></pre></div>
+<p>在这个链路里，最关键的原则是把 <code>JSON.parse</code> 压到第 3 步之后。无论是监控告警还是用户提示，把「安全拒绝」「思考耗尽导致的截断」和「JSON 语法错误」彻底分开，排查故障才不用去日志里翻半截字符串。</p>
+<h2 id="section-4"><a class="headerlink" href="#section-4" title="最小可运行实现"></a>最小可运行实现</h2>
+<p>示例项目采用 Vue 3 + TypeScript，核心守卫逻辑集中在 <code>src/core.ts</code>，界面交互在 <code>src/app.ts</code>。第一步是定义跨接口的信封适配器，把 OpenAI、Claude、Gemini 的原始响应统一映射为内部的 <code>NormalizedEnvelope</code>，并同步计算推理 token 占用与剩余可见额度：</p>
+<div class="tech-code"><div class="tech-code-label">ts</div><pre><code class="language-ts"><span class="kd">function</span><span class="w"> </span><span class="nx">buildBudget</span><span class="p">(</span><span class="nx">maxOutputTokens</span><span class="o">:</span><span class="w"> </span><span class="kt">number</span><span class="p">,</span><span class="w"> </span><span class="nx">thinkingTokens</span><span class="o">:</span><span class="w"> </span><span class="kt">number</span><span class="p">,</span><span class="w"> </span><span class="nx">outputTokens</span><span class="o">:</span><span class="w"> </span><span class="kt">number</span><span class="p">)</span><span class="o">:</span><span class="w"> </span><span class="nx">TokenBudgetReport</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">safeMax</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">Number</span><span class="p">.</span><span class="nx">isSafeInteger</span><span class="p">(</span><span class="nx">maxOutputTokens</span><span class="p">)</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nx">maxOutputTokens</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mf">0</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="nx">maxOutputTokens</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="kt">1</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">remainingForJson</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">Math</span><span class="p">.</span><span class="nx">max</span><span class="p">(</span><span class="mf">0</span><span class="p">,</span><span class="w"> </span><span class="nx">safeMax</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="nx">thinkingTokens</span><span class="p">)</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">thinkingSharePct</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">Math</span><span class="p">.</span><span class="nx">min</span><span class="p">(</span><span class="mf">100</span><span class="p">,</span><span class="w"> </span><span class="nb">Math</span><span class="p">.</span><span class="nx">round</span><span class="p">((</span><span class="nx">thinkingTokens</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="nx">safeMax</span><span class="p">)</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mf">100</span><span class="p">))</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">starved</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">thinkingTokens</span><span class="w"> </span><span class="o">&gt;=</span><span class="w"> </span><span class="nx">safeMax</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nx">remainingForJson</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="mf">80</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">maxOutputTokens</span><span class="o">:</span><span class="w"> </span><span class="kt">safeMax</span><span class="p">,</span><span class="w"> </span><span class="nx">thinkingTokens</span><span class="p">,</span><span class="w"> </span><span class="nx">outputTokens</span><span class="p">,</span><span class="w"> </span><span class="nx">remainingForJson</span><span class="p">,</span><span class="w"> </span><span class="nx">thinkingSharePct</span><span class="p">,</span><span class="w"> </span><span class="nx">starved</span><span class="w"> </span><span class="p">}</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>拿到归一化信封后，<code>inspectStructuredResponse</code> 严格按拒绝、截断、其他非终态、JSON 与 Schema、语义版本的顺序推进。只有走到终态完成（<code>complete</code>）才会把 <code>parsedJsonAttempted</code> 设为 <code>true</code> 并进入 <code>JSON.parse</code>：</p>
+<div class="tech-code"><div class="tech-code-label">ts</div><pre><code class="language-ts"><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">envelope</span><span class="p">.</span><span class="nx">stopStatus</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s1">'refused'</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nx">status</span><span class="o">:</span><span class="w"> </span><span class="s1">'refused'</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">provider</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">stopReason</span><span class="o">:</span><span class="w"> </span><span class="kt">envelope.stopReason</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">parsedJsonAttempted</span><span class="o">:</span><span class="w"> </span><span class="kt">false</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">resetContextRequired</span><span class="o">:</span><span class="w"> </span><span class="kt">true</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">refusalCategory</span><span class="o">:</span><span class="w"> </span><span class="kt">envelope.refusalCategory</span><span class="w"> </span><span class="o">??</span><span class="w"> </span><span class="s1">'refusal'</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">refusalReason</span><span class="o">:</span><span class="w"> </span><span class="kt">envelope.refusalReason</span><span class="w"> </span><span class="o">??</span><span class="w"> </span><span class="s1">'模型因安全边界拒绝响应。'</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">budget</span><span class="o">:</span><span class="w"> </span><span class="kt">envelope.budget</span><span class="p">,</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+
+<span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">envelope</span><span class="p">.</span><span class="nx">stopStatus</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s1">'truncated'</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nx">status</span><span class="o">:</span><span class="w"> </span><span class="s1">'truncated'</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">provider</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">stopReason</span><span class="o">:</span><span class="w"> </span><span class="kt">envelope.stopReason</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">parsedJsonAttempted</span><span class="o">:</span><span class="w"> </span><span class="kt">false</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">budget</span><span class="o">:</span><span class="w"> </span><span class="kt">envelope.budget</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">recommendation</span><span class="o">:</span><span class="w"> </span><span class="kt">buildTruncationAdvice</span><span class="p">(</span><span class="nx">envelope</span><span class="p">.</span><span class="nx">budget</span><span class="p">,</span><span class="w"> </span><span class="nx">envelope</span><span class="p">.</span><span class="nx">stopReason</span><span class="p">),</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>针对枚举大小写漂移和「结构合法 ≠ 语义正确」，第 3 与第 4 步分别做了两道防线。一方面，对 <code>riskLevel</code> 和 <code>action</code> 按官方建议做大小写无关匹配并记录 <code>normalizedEnums</code> 提示，方便审计人员一眼看出模型输出过 <code>"HIGH"</code>；另一方面，拒绝任何未在 <code>REQUIRED_KEYS</code> 中声明的多余字段（模拟 <code>additionalProperties: false</code> 的服务端兜底），并对照当前演示工单 <code>TK-2048</code> 核对三项业务事实：</p>
+<ol>
+<li><strong>状态版本一致</strong>：响应里的 <code>ticketId</code> 与 <code>revision</code> 必须匹配当前界面草稿（初始为 <code>rev 3</code>），采纳后修订号递增到 <code>rev 4</code>，旧响应再次检查会立刻被拦截。</li>
+<li><strong>动作白名单限制</strong>：工单分类器只允许给出 <code>request_info</code>、<code>manual_review</code> 或 <code>escalate</code>。即便模型结构化输出了看似合理的 <code>auto_refund</code> 字符串，也会在语义阶段被驳回。</li>
+<li><strong>证据引用真实存在</strong>：<code>evidenceRefs</code> 数组中的每条编号都必须出现在当前工单已知证据列表（<code>EV-101</code>、<code>EV-102</code>、<code>EV-103</code>）里，出现虚构编号 <code>EV-999</code> 直接拒绝采纳。</li>
+</ol>
+<h2 id="section-5"><a class="headerlink" href="#section-5" title="失败处理与真实环境边界"></a>失败处理与真实环境边界</h2>
+<p>把这层守卫放进前后端协同系统时，有几个真实边界不能依赖浏览器演示代替。</p>
+<table>
+<thead>
+<tr>
+<th>异常情形</th>
+<th>演示页面处理方式</th>
+<th>生产系统必须补充的防线</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>模型返回安全拒绝</td>
+<td>跳过 <code>JSON.parse</code>，提示需清理或改写本轮对话</td>
+<td>在对话存储层摘除或折叠拒答轮次，避免后续连续拒答</td>
+</tr>
+<tr>
+<td>思考耗尽共享上限</td>
+<td>标记 <code>starved</code>，建议调高 <code>maxOutputTokens</code> 或压低 <code>thinkingBudget</code></td>
+<td>按任务类型拆分默认思考档位，并对 <code>MAX_TOKENS</code> 自动做单次降思考重试</td>
+</tr>
+<tr>
+<td>中间态 <code>tool_use</code> / <code>pause_turn</code></td>
+<td>拦截并提示未到最终答复</td>
+<td>在服务端 Agent 循环中执行工具回填，前端只消费终态草稿</td>
+</tr>
+<tr>
+<td>结构合法但越权或幻觉引用</td>
+<td>列出被拒动作与无效证据编号，隐藏采纳按钮</td>
+<td>所有写操作与幂等校验均在服务端二次核验，不信任前端传回的分类 JSON</td>
+</tr>
+</tbody>
+</table>
+<p>还需要注意两家平台在 Schema 复杂度上的硬约束。Anthropic 官方文档明确列出单个请求内最多支持 <code>20</code> 个 <code>strict: true</code> 工具、所有严格 Schema 合计最多 <code>24</code> 个可选参数以及最多 <code>16</code> 个联合类型（<code>anyOf</code> 或多类型数组），超限会在编译语法时直接返回 HTTP 400；OpenAI 的 <code>strict: true</code> 也要求每个对象显式关闭 <code>additionalProperties: false</code> 并把全部属性列进 <code>required</code>。因此，接口层真正需要控制的 Schema 越精简、枚举越明确，越不容易在语法编译或思考预算上踩坑。</p>
+<h2 id="section-6"><a class="headerlink" href="#section-6" title="验证成功与失败路径"></a>验证成功与失败路径</h2>
+<p>打开页面或运行离线测试后，可以按下面顺序逐一核验核心场景：</p>
+<ol>
+<li><strong>正常完成与版本递增</strong>：默认选择 <code>OpenAI (strict: true)</code> 与 <code>OpenAI 正常完成 (finish_reason: stop)</code>，点击「执行响应守卫检查」，确认「尝试 JSON.parse」显示为是、建议动作为 <code>manual_review</code>。点击「确认采纳到本地工单草稿」，左侧修订号升为 <code>rev 4</code>；再次点击「执行响应守卫检查」，确认原 <code>rev 3</code> 响应被语义版本守卫拦截。</li>
+<li><strong>安全拒绝短路</strong>：点击「重置演示草稿」恢复 <code>rev 3</code>，测试 <code>OpenAI 安全拒绝</code> 与 <code>Claude HTTP 200 安全拒绝</code>，确认状态均显示已跳过 JSON 解析，且标明多轮对话需清理本轮输入。</li>
+<li><strong>枚举归一化与思考预算饥饿</strong>：切换到 <code>Claude</code> 测试 <code>HIGH -&gt; high</code> 归一化提示；再切换到 <code>Google Gemini</code>，先选 <code>980/1024</code> 样本观察 <code>MAX_TOKENS</code> 截断与思考占比 <code>96%</code> 提示，再在页面底部的「思考预算与共享输出上限试算器」点击「应用建议配置（总上限 2048 / 思考 512）」，观察风险状态从饥饿变为充足。</li>
+<li><strong>语义越权与幻觉引用</strong>：切回 <code>OpenAI</code> 选择 <code>auto_refund + 幻觉引用 EV-999</code> 样本，确认虽通过语法解析，仍被动作白名单与证据校验拦下。</li>
+</ol>
+<p>需要下载源码本地修改或运行测试，可在 Node.js 20 或更高版本中执行（首次安装依赖需联网，完成后可全程离线验证）：</p>
+<div class="tech-code"><div class="tech-code-label">sh</div><pre><code class="language-sh">npm<span class="w"> </span>ci
+npm<span class="w"> </span>run<span class="w"> </span>typecheck
+npm<span class="w"> </span><span class="nb">test</span>
+npm<span class="w"> </span>run<span class="w"> </span>build
+</code></pre></div>
+<h2 id="section-7"><a class="headerlink" href="#section-7" title="还可以怎么扩展"></a>还可以怎么扩展</h2>
+<p>如果准备把这套状态机接入真实的后端网关，可以顺着两个方向继续演进。第一是在服务端把 <code>usage.thoughtsTokenCount</code> 或 <code>reasoning_tokens</code> 占 <code>max_output_tokens</code> 的比例接入监控指标，一旦某一类结构化抽取任务的思考占比长期超过 <code>70%</code>，就自动拆分任务或调低 <code>thinkingBudget</code>，而不是被动等 <code>MAX_TOKENS</code> 报错。第二是把「结构化输出 + 语义拒绝原因」回放进离线评测集，像检测工具越权一样，定期校验模型升级后是否出现新的 <code>enum</code> 大小写漂移、过度拒答或无效引用。</p>
+</div>
+<!-- copyright -->
+<div class="declare">
+<ul class="post-copyright">
+<li>
+<i class="ri-copyright-line"></i>
+<strong>Copyright： </strong>
+
+          Copyright is owned by the author. For commercial reprints, please contact the author for authorization. For non-commercial reprints, please indicate the source.
+
+        </li>
+</ul>
+</div>
+<footer class="article-footer">
+<div class="share-btn">
+<span class="share-sns share-outer">
+<i class="ri-share-forward-line"></i>
+        分享
+      </span>
+<div class="share-wrap">
+<i class="arrow"></i>
+<div class="share-icons">
+<a class="weibo share-sns" data-type="weibo" href="javascript:;">
+<i class="ri-weibo-fill"></i>
+</a>
+<a class="weixin share-sns wxFab" data-type="weixin" href="javascript:;">
+<i class="ri-wechat-fill"></i>
+</a>
+<a class="qq share-sns" data-type="qq" href="javascript:;">
+<i class="ri-qq-fill"></i>
+</a>
+<a class="douban share-sns" data-type="douban" href="javascript:;">
+<i class="ri-douban-line"></i>
+</a>
+<!-- <a class="qzone share-sns" href="javascript:;" data-type="qzone">
+            <i class="icon icon-qzone"></i>
+          </a> -->
+<a class="facebook share-sns" data-type="facebook" href="javascript:;">
+<i class="ri-facebook-circle-fill"></i>
+</a>
+<a class="twitter share-sns" data-type="twitter" href="javascript:;">
+<i class="ri-twitter-fill"></i>
+</a>
+<a class="google share-sns" data-type="google" href="javascript:;">
+<i class="ri-google-fill"></i>
+</a>
+</div>
+</div>
+</div>
+<div class="wx-share-modal">
+<a class="modal-close" href="javascript:;"><i class="ri-close-circle-line"></i></a>
+<p>扫一扫，分享到微信</p>
+<div class="wx-qrcode">
+<img alt="微信分享二维码" src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&amp;data=https%3A%2F%2Fmengfeng.github.io%2F2026%2F12%2F06%2Fstructured-outputs-refusal-truncation-budget%2F"/>
+</div>
+</div>
+<div id="share-mask"></div>
+<ul class="article-tag-list" itemprop="keywords"><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Agent/" rel="tag">Agent</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/%E7%BB%93%E6%9E%84%E5%8C%96%E8%BE%93%E5%87%BA/" rel="tag">结构化输出</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/%E6%8E%A8%E7%90%86%E9%A2%84%E7%AE%97/" rel="tag">推理预算</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Vue/" rel="tag">Vue</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/TypeScript/" rel="tag">TypeScript</a></li></ul>
+</footer>
+</div>
+<nav class="article-nav">
+<a class="article-nav-link" href="/2026/12/05/agent-currency-minor-units/">
+<strong class="article-nav-caption">下一篇</strong>
+<div class="article-nav-title">Agent 帮运营改跨境价格，为什么不能统一除以 100？</div>
+</a>
+</nav>
+<link href="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.js"></script>
+<script src="https://cdn.staticfile.org/blueimp-md5/2.19.0/js/md5.min.js"></script>
+</article>
+</section>
+<footer class="footer">
+<div class="outer">
+<ul>
+<li>
+        Copyrights ©
+        2022-2026
+        <i class="ri-heart-fill heart_icon"></i> alan_mf
+      </li>
+</ul>
+<ul>
+<li>
+</li>
+</ul>
+<ul>
+<li>
+<span aria-label="全站访问统计" class="site-stats" role="group">
+<span class="site-stat"><i aria-hidden="true" class="ri-user-3-fill"></i><span class="site-stat-label">全站访客</span><span class="site-stat-value" id="busuanzi_value_site_uv">—</span></span>
+<span class="site-stat"><i aria-hidden="true" class="ri-eye-fill"></i><span class="site-stat-label">累计浏览</span><span class="site-stat-value" id="busuanzi_value_site_pv">—</span></span>
+<span class="site-stats-status" role="status">统计加载中…</span>
+</span>
+</li>
+</ul>
+<ul>
+</ul>
+<ul>
+</ul>
+<ul>
+<li>
+<!-- cnzz统计 -->
+<script src="https://s9.cnzz.com/z_stat.php?id=1278069914&amp;web_id=1278069914" type="text/javascript"></script>
+</li>
+</ul>
+</div>
+</footer>
+</main>
+<div class="float_btns">
+<div class="totop" id="totop">
+<i class="ri-arrow-up-line"></i>
+</div>
+<div class="todark" id="todark">
+<i class="ri-moon-line"></i>
+</div>
+</div>
+<aside class="sidebar on">
+<button aria-label="切换导航菜单" class="navbar-toggle"></button>
+<nav class="navbar">
+<div class="logo">
+<a href="/"><img alt="艺术码畜" src="/images/ayer-side.svg"/></a>
+</div>
+<ul class="nav nav-main">
+<li class="nav-item">
+<a class="nav-item-link" href="/">主页</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/archives">归档</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/categories">分类</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags">标签</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags/%E6%97%85%E8%A1%8C/">旅行</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="https://www.zcool.com.cn/u/21686563" rel="noopener" target="_blank">摄影</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/friends">友链</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/about">关于我</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/player">播放器</a>
+</li>
+</ul>
+</nav>
+<nav class="navbar navbar-bottom">
+<ul class="nav">
+<li class="nav-item">
+<button aria-label="搜索文章" class="nav-item-link nav-item-search" title="搜索文章" type="button">
+<i aria-hidden="true" class="ri-search-line"></i>
+</button>
+<a class="nav-item-link" href="/atom.xml" target="_blank" title="RSS Feed">
+<i class="ri-rss-line"></i>
+</a>
+</li>
+</ul>
+</nav>
+<div class="search-form-wrap">
+<div class="local-search local-search-plugin">
+<input aria-label="搜索文章" class="local-search-input" id="local-search-input" placeholder="搜索文章..." type="search"/>
+<div class="local-search-result" id="local-search-result"></div>
+</div>
+</div>
+</aside>
+<div id="mask"></div>
+<!-- #reward -->
+<div id="reward">
+<span class="close"><i class="ri-close-line"></i></span>
+<p class="reward-p"><i class="ri-cup-line"></i>请我喝杯咖啡吧~</p>
+<div class="reward-box">
+<div class="reward-item">
+<img alt="支付宝收款码" class="reward-img" src="/images/zfb.jpeg"/>
+<span class="reward-type">支付宝</span>
+</div>
+<div class="reward-item">
+<img alt="微信收款码" class="reward-img" src="/images/wx.jpeg"/>
+<span class="reward-type">微信</span>
+</div>
+</div>
+</div>
+<script src="/js/jquery-3.6.0.min.js"></script>
+<script src="/js/lazyload.min.js"></script>
+<!-- Tocbot -->
+<script src="/js/tocbot.min.js"></script>
+<script>
+  tocbot.init({
+    tocSelector: ".tocbot",
+    contentSelector: ".article-entry",
+    headingSelector: "h1, h2, h3, h4, h5, h6",
+    hasInnerContainers: true,
+    scrollSmooth: true,
+    scrollContainer: "main",
+    positionFixedSelector: ".tocbot",
+    positionFixedClass: "is-position-fixed",
+    fixedSidebarOffset: "auto",
+  });
+</script>
+<script src="/dist/main.js"></script>
+<!-- ImageViewer -->
+<!-- Root element of PhotoSwipe. Must have class pswp. -->
+<div aria-hidden="true" class="pswp" role="dialog" tabindex="-1">
+<!-- Background of PhotoSwipe.
+         It's a separate element as animating opacity is faster than rgba(). -->
+<div class="pswp__bg"></div>
+<!-- Slides wrapper with overflow:hidden. -->
+<div class="pswp__scroll-wrap">
+<!-- Container that holds slides.
+            PhotoSwipe keeps only 3 of them in the DOM to save memory.
+            Don't modify these 3 pswp__item elements, data is added later on. -->
+<div class="pswp__container">
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+</div>
+<!-- Default (PhotoSwipeUI_Default) interface on top of sliding area. Can be changed. -->
+<div class="pswp__ui pswp__ui--hidden">
+<div class="pswp__top-bar">
+<!--  Controls are self-explanatory. Order can be changed. -->
+<div class="pswp__counter"></div>
+<button class="pswp__button pswp__button--close" title="Close (Esc)"></button>
+<button class="pswp__button pswp__button--share" style="display:none" title="Share"></button>
+<button class="pswp__button pswp__button--fs" title="Toggle fullscreen"></button>
+<button class="pswp__button pswp__button--zoom" title="Zoom in/out"></button>
+<!-- Preloader demo http://codepen.io/dimsemenov/pen/yyBWoR -->
+<!-- element will get class pswp__preloader--active when preloader is running -->
+<div class="pswp__preloader">
+<div class="pswp__preloader__icn">
+<div class="pswp__preloader__cut">
+<div class="pswp__preloader__donut"></div>
+</div>
+</div>
+</div>
+</div>
+<div class="pswp__share-modal pswp__share-modal--hidden pswp__single-tap">
+<div class="pswp__share-tooltip"></div>
+</div>
+<button class="pswp__button pswp__button--arrow--left" title="Previous (arrow left)">
+</button>
+<button class="pswp__button pswp__button--arrow--right" title="Next (arrow right)">
+</button>
+<div class="pswp__caption">
+<div class="pswp__caption__center"></div>
+</div>
+</div>
+</div>
+</div>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.css" rel="stylesheet"/>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/default-skin/default-skin.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.js"></script>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe-ui-default.min.js"></script>
+<script>
+    function viewer_init() {
+        let pswpElement = document.querySelectorAll('.pswp')[0];
+        let $imgArr = document.querySelectorAll(('.article-entry img:not(.reward-img)'))
+
+        $imgArr.forEach(($em, i) => {
+            $em.onclick = () => {
+                // slider展开状态
+                // todo: 这样不好，后面改成状态
+                if (document.querySelector('.left-col.show')) return
+                let items = []
+                $imgArr.forEach(($em2, i2) => {
+                    let img = $em2.getAttribute('data-idx', i2)
+                    let src = $em2.getAttribute('data-target') || $em2.getAttribute('src')
+                    let title = $em2.getAttribute('alt')
+                    // 获得原图尺寸
+                    const image = new Image()
+                    image.src = src
+                    items.push({
+                        src: src,
+                        w: image.width || $em2.width,
+                        h: image.height || $em2.height,
+                        title: title
+                    })
+                })
+                var gallery = new PhotoSwipe(pswpElement, PhotoSwipeUI_Default, items, {
+                    index: parseInt(i)
+                });
+                gallery.init()
+            }
+        })
+    }
+    viewer_init()
+</script>
+<!-- MathJax -->
+<!-- Katex -->
+<!-- busuanzi  -->
+<script src="/js/busuanzi-2.3.pure.min.js"></script>
+<!-- ClickLove -->
+<!-- ClickBoom1 -->
+<script src="https://cdn.staticfile.org/animejs/3.2.1/anime.min.js"></script>
+<script src="/js/clickBoom1.js"></script>
+<!-- ClickBoom2 -->
+<!-- CodeCopy -->
+<link href="/css/clipboard.css" rel="stylesheet">
+<script src="https://cdn.staticfile.org/clipboard.js/2.0.10/clipboard.min.js"></script>
+<script>
+  function wait(callback, seconds) {
+    var timelag = null;
+    timelag = window.setTimeout(callback, seconds);
+  }
+  !function (e, t, a) {
+    var initCopyCode = function(){
+      var copyHtml = '';
+      copyHtml += '<button class="btn-copy" data-clipboard-snippet="">';
+      copyHtml += '<i class="ri-file-copy-2-line"></i><span>COPY</span>';
+      copyHtml += '</button>';
+      $(".highlight .code pre").before(copyHtml);
+      $(".article pre code").before(copyHtml);
+      var clipboard = new ClipboardJS('.btn-copy', {
+        target: function(trigger) {
+          return trigger.nextElementSibling;
+        }
+      });
+      clipboard.on('success', function(e) {
+        let $btn = $(e.trigger);
+        $btn.addClass('copied');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-checkbox-circle-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPIED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-checkbox-circle-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+      clipboard.on('error', function(e) {
+        e.clearSelection();
+        let $btn = $(e.trigger);
+        $btn.addClass('copy-failed');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-time-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPY FAILED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-time-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+    }
+    initCopyCode();
+  }(window, document);
+</script>
+<!-- CanvasBackground -->
+<script>
+  if (window.mermaid) {
+    mermaid.initialize({ theme: "forest" });
+  }
+</script>
+<style>
+    #music {
+        position: fixed;
+        right: 15px;
+        bottom: 0;
+        z-index: 998;
+    }
+</style>
+</link></div>
+</body>
+</html>

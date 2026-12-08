@@ -1,0 +1,569 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>模型一次吐出多个工具调用，为什么下一轮直接报错 400？处理并发配对、Strict 校验与循环熔断 | 艺术码畜</title>
+<meta content="hexo-theme-ayer" name="generator"/>
+<link href="/favicon.ico" rel="shortcut icon"/>
+<link href="/dist/main.css" rel="stylesheet"/>
+<link href="/css/fonts/remixicon.css" rel="stylesheet"/>
+<link href="/css/custom.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/pace/1.2.4/pace.min.js"></script>
+<!-- Global site tag (gtag.js) - Google Analytics -->
+<script async="" src="https://www.googletagmanager.com/gtag/js?id=G-G16F14RTRN"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-G16F14RTRN');
+</script>
+<script>
+var _hmt = _hmt || [];
+(function() {
+	var hm = document.createElement("script");
+	hm.src = "https://hm.baidu.com/hm.js?f5e6c5b5d28b6bff1c9eb1fcf7f6862b";
+	var s = document.getElementsByTagName("script")[0];
+	s.parentNode.insertBefore(hm, s);
+})();
+</script>
+<!-- mermaid -->
+<link href="/atom.xml" rel="alternate" title="艺术码畜" type="application/atom+xml"/>
+<meta content="对照 OpenAI、Claude 与 Gemini 官方 Tool Use 规范，用 Vue 3 + TypeScript 实现调用配对回填、参数 strict 校验与重复循环熔断工作台。" name="description"/><link href="https://mengfeng.github.io/2026/12/08/tool-use-parallel-pairing-strict-circuit-breaker/" rel="canonical"/><meta content="模型一次吐出多个工具调用，为什么下一轮直接报错 400？处理并发配对、Strict 校验与循环熔断" property="og:title"/><meta content="对照 OpenAI、Claude 与 Gemini 官方 Tool Use 规范，用 Vue 3 + TypeScript 实现调用配对回填、参数 strict 校验与重复循环熔断工作台。" property="og:description"/><meta content="https://mengfeng.github.io/2026/12/08/tool-use-parallel-pairing-strict-circuit-breaker/" property="og:url"/><link href="/css/article-tech.css" rel="stylesheet"/><meta content="https://mengfeng.github.io/images/tool-use-parallel-pairing-strict-circuit-breaker/cover.webp" property="og:image"/></head>
+<body class="agent-tech">
+<div id="app">
+<canvas class="fireworks"></canvas>
+<style>
+        .fireworks {
+          position: fixed;
+          left: 0;
+          top: 0;
+          z-index: 99999;
+          pointer-events: none;
+        }
+      </style>
+<main class="content on">
+<section class="outer">
+<article class="article article-type-post" data-scroll-reveal="" id="post-2026-12-08-tool-use-parallel-pairing-strict-circuit-breaker" itemprop="blogPost" itemscope="">
+<div class="article-inner">
+<header class="article-header">
+<h1 class="article-title sea-center" itemprop="name" style="border-left:0">模型一次吐出多个工具调用，为什么下一轮直接报错 400？处理并发配对、Strict 校验与循环熔断</h1>
+</header>
+<div class="article-meta"><a class="article-date" href="/2026/12/08/tool-use-parallel-pairing-strict-circuit-breaker/"><time datetime="2026-12-08T01:10:34.230788Z" itemprop="datePublished">2026-12-08</time></a><div class="article-category"><a class="article-category-link" href="/categories/AI-Agent/">AI Agent</a></div></div>
+<div class="tocbot"></div>
+<div class="article-entry" itemprop="articleBody"><p>接入多工具循环后，模型往往在同一轮响应里吐出多个工具调用。开发中最常遇到的故障不是答偏，而是刚把部分结果塞回上下文，下一轮接口就直接报 <code>HTTP 400</code>——提示某个 <code>tool_call_id</code> 缺响应、Gemini 缺 <code>thought_signature</code>，或模型原地连发十几次相同调用耗尽步数。</p>
+<p>并发 Tool Use 的核心原则是：<strong>执行可以失败、超时或被拦截，但协议层的「请求—回填」配对必须保持 1:1 完整，并由 Strict 校验与循环熔断守住边界</strong>。本文对照 OpenAI、Anthropic Claude 与 Google Gemini 官方规范，用 Vue 3 + TypeScript 实现离线并发编排与配对审计工作台。示例均使用虚构工单 <code>TK-3072</code>、订单 <code>ORD-8821</code> 与确定性模拟载荷，不请求真实模型或支付 API，草稿确认仅更新浏览器内存。</p>
+<p><a href="/examples/tool-use-parallel-pairing-strict-circuit-breaker/">打开 Vue 交互示例</a> · <a href="/examples/tool-use-parallel-pairing-strict-circuit-breaker/source.zip">下载完整源码</a></p>
+<figure class="tech-figure"><img alt="手绘机器人在木质工作台前核对三条气动铜管与分拣盒：两个绿蜡标签稳稳卡入槽位，第三个橙色标签落入侧托盘，铜拨杆刹住齿轮。" height="1024" src="/images/tool-use-parallel-pairing-strict-circuit-breaker/cover.webp" width="1536"/><figcaption>图 1　三条并行调用管道：合规结果按槽位 1:1 配对，异常标签进侧托盘补齐回执，铜杆刹住重复齿轮。</figcaption></figure>
+<h2 id="section-1"><a class="headerlink" href="#section-1" title="为什么并发工具调用会在下一轮报错 400"></a>为什么并发工具调用会在下一轮报错 400</h2>
+<p>很多团队写工具循环时习惯用 <code>for</code> 逐个解析：JSON 报错就 <code>continue</code>，首个超时就 <code>break</code>，或存库时丢掉厂商扩展字段。单工具成功时这没问题，一旦进入并发与部分失败，就会触发三家模型的强约束：</p>
+<table>
+<thead>
+<tr>
+<th>平台</th>
+<th>调用形态与开关</th>
+<th>Strict 约束</th>
+<th>下一轮回填与 400 雷区</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>OpenAI</td>
+<td><code>tool_calls[]</code>；<code>parallel_tool_calls</code></td>
+<td><code>strict: true</code>（全必填、禁额外键）</td>
+<td>紧随其后须为<strong>每个</strong> <code>tool_call_id</code> 补 <code>role: "tool"</code>；漏填或插文本即 <code>400</code></td>
+</tr>
+<tr>
+<td>Claude</td>
+<td><code>tool_use</code> 块；<code>disable_parallel_tool_use</code></td>
+<td><code>strict: true</code>（复杂工具防语法超限）</td>
+<td>同一 <code>user</code> 消息返回全部 <code>tool_result</code>；跳过后续也须填 <code>is_error: true</code></td>
+</tr>
+<tr>
+<td>Gemini</td>
+<td><code>functionCall</code>；<code>FunctionCallingConfig</code></td>
+<td><code>VALIDATED</code>（Gemini 3+ 强约束必填）</td>
+<td><code>functionResponse</code> 数量、<code>name</code> 和 <code>id</code> 严格对齐；首项须留 <code>thought_signature</code></td>
+</tr>
+</tbody>
+</table>
+<p>OpenAI 文档明确要求，带 <code>tool_calls</code> 的 <code>assistant</code> 消息后必须紧跟响应每个 <code>tool_call_id</code> 的 <code>tool</code> 消息，否则直接拒绝请求。<a href="https://platform.openai.com/docs/guides/function-calling">OpenAI 指南</a></p>
+<p>Claude 文档要求并行 <code>tool_use</code> 必须在下一条 <code>user</code> 消息中统一返回全部 <code>tool_result</code>；因前序失败跳过后续调用时，仍须为被跳过的 ID 回填 <code>is_error: true</code>。<a href="https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use">Claude 文档</a></p>
+<p>Gemini 文档规定 <code>functionResponse</code> 的数量、<code>name</code> 与 <code>id</code> 必须严格匹配 <code>functionCall</code>；Gemini 3+ 并发还会在首个 <code>functionCall</code> 上附带 <code>thought_signature</code>，回传历史必须原样保留（仅合成迁移可用官方哨兵 <code>skip_thought_signature_validator</code>），否则报 <code>400</code> 或空响应。<a href="https://ai.google.dev/gemini-api/docs/function-calling">Gemini 文档</a></p>
+<h2 id="section-2"><a class="headerlink" href="#section-2" title="并发调度、Strict 校验与熔断的五道关卡"></a>并发调度、Strict 校验与熔断的五道关卡</h2>
+<p>为兼顾业务安全与协议不断链，编排层拿到模型并发请求后须依次穿过五道关卡：</p>
+<div class="tech-code"><div class="tech-code-label">Text</div><pre><code class="language-text">calls[] ─▶ [1] 预检：ID 唯一性 / Gemini thought_signature / serial_only 策略
+             ├─ 异常 ID ──▶ 拦截整批，拒绝发送残缺历史
+             ▼
+         [2] 熔断与去重：stepIndex &gt; maxSteps 或重复签名达阈值
+             ├─ 命中熔断 ─▶ 标记 circuit_open，停止请求模型
+             ▼
+         [3] 解析与 Strict 校验：JSON 捕获截断 + 白名单 + Schema + 权限门控
+             ├─ 畸形/越权 ─▶ 拦截执行，封装结构化 error 载荷
+             ▼
+         [4] 隔离执行：只读工具并发（单超时不拖垮同批）；草稿挂起待确认
+             ▼
+         [5] 1:1 严格配对回填：无论执行、拦截或 fail-fast 跳过，全量补齐回执
+</code></pre></div>
+<p>这套流程重点防范四类高发事故：</p>
+<ol>
+<li><strong>参数截断或畸形 JSON</strong>：即便开启 <code>strict: true</code>，遇到 <code>max_tokens</code> 截断仍可能产出半截 JSON。<code>JSON.parse</code> 必须受控捕获并转成合法错误回填，不能抛异常导致漏回填。</li>
+<li><strong>高危写操作混发</strong>：模型查完订单常顺手吐出 <code>issue_direct_refund</code>。注册表必须区分 <code>readonly</code>、<code>confirm_draft</code> 与 <code>forbidden_direct_write</code>，高危写入直接拦截，补偿建议挂起本地草稿等人工确认。</li>
+<li><strong>重复参数死循环</strong>：按递归排序键生成 <code>name:canonicalArgs</code> 签名，同时做同轮幂等去重与历史计数，达阈值即拉下 <code>circuit_open</code> 断路器。</li>
+<li><strong>Fail-Fast 跳过漏回填</strong>：首个超时后若跳过后续调用，仍须为被跳过的 ID 补齐错误回执（Claude 标 <code>is_error: true</code>）。</li>
+</ol>
+<h2 id="section-3"><a class="headerlink" href="#section-3" title="最小可运行实现"></a>最小可运行实现</h2>
+<p>示例基于 Vue 3 + TypeScript，核心在 <code>src/core.ts</code>，界面在 <code>src/app.ts</code>。下面展示规范化签名与循环熔断逻辑：</p>
+<div class="tech-code"><div class="tech-code-label">ts</div><pre><code class="language-ts"><span class="k">export</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">canonicalSignature</span><span class="p">(</span><span class="nx">name</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="p">,</span><span class="w"> </span><span class="nx">args</span><span class="o">:</span><span class="w"> </span><span class="kt">Record</span><span class="o">&lt;</span><span class="kt">string</span><span class="p">,</span><span class="w"> </span><span class="nx">unknown</span><span class="o">&gt;</span><span class="p">)</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="sb">`</span><span class="si">${</span><span class="nx">name</span><span class="si">}</span><span class="sb">:</span><span class="si">${</span><span class="nb">JSON</span><span class="p">.</span><span class="nx">stringify</span><span class="p">(</span><span class="nx">canonicalValue</span><span class="p">(</span><span class="nx">args</span><span class="p">))</span><span class="si">}</span><span class="sb">`</span>
+<span class="p">}</span>
+
+<span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">stepExceeded</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nx">priorSame</span><span class="w"> </span><span class="o">&gt;=</span><span class="w"> </span><span class="nx">repeatThreshold</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="nx">circuitOpen</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
+<span class="w">  </span><span class="nx">records</span><span class="p">.</span><span class="nx">push</span><span class="p">({</span>
+<span class="w">    </span><span class="nx">id</span><span class="o">:</span><span class="w"> </span><span class="kt">call.id</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">name</span><span class="o">:</span><span class="w"> </span><span class="kt">call.name</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">signature</span><span class="o">:</span><span class="w"> </span><span class="kt">sig</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">outcome</span><span class="o">:</span><span class="w"> </span><span class="s1">'circuit_open'</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">detail</span><span class="o">:</span><span class="w"> </span><span class="kt">stepExceeded</span>
+<span class="w">      </span><span class="o">?</span><span class="w"> </span><span class="sb">`轮次 </span><span class="si">${</span><span class="nx">scenario</span><span class="p">.</span><span class="nx">stepIndex</span><span class="si">}</span><span class="sb"> 超过上限 </span><span class="si">${</span><span class="nx">scenario</span><span class="p">.</span><span class="nx">maxSteps</span><span class="si">}</span><span class="sb">，触发循环熔断。`</span>
+<span class="w">      </span><span class="o">:</span><span class="w"> </span><span class="sb">`相同参数签名已在历史重复 </span><span class="si">${</span><span class="nx">priorSame</span><span class="si">}</span><span class="sb"> 次，达到熔断阈值 </span><span class="si">${</span><span class="nx">repeatThreshold</span><span class="si">}</span><span class="sb">，拒绝继续调用。`</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">payload</span><span class="o">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="nx">ok</span><span class="o">:</span><span class="w"> </span><span class="kt">false</span><span class="p">,</span>
+<span class="w">      </span><span class="nx">error</span><span class="o">:</span><span class="w"> </span><span class="s1">'loop_circuit_breaker_open'</span><span class="p">,</span>
+<span class="w">      </span><span class="nx">message</span><span class="o">:</span><span class="w"> </span><span class="s1">'Repeated identical tool call blocked by circuit breaker. Summarize known facts or ask user.'</span><span class="p">,</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">  </span><span class="p">})</span>
+<span class="w">  </span><span class="k">continue</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>遇到 <code>create_compensation_draft</code> 时，状态机只挂起绑定 <code>WS-512</code>、<code>TK-3072</code> 与 <code>baseRevision</code> 的本地提案，人工核对后经 <code>confirmCompensationDraft</code> 才递增 <code>revision</code>；旧修订号或跨工作区提交一律拒绝。最后 <code>buildFollowupJson</code> 按三家格式拼装 1:1 配对载荷。</p>
+<h2 id="section-4"><a class="headerlink" href="#section-4" title="失败处理与真实环境边界"></a>失败处理与真实环境边界</h2>
+<table>
+<thead>
+<tr>
+<th>异常情形</th>
+<th>演示工作台处理</th>
+<th>生产网关必须补充的防线</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>截断或畸形 JSON</td>
+<td>捕获为 <code>invalid_json_args</code> 并按 ID 回填</td>
+<td>联动 <code>length</code> 调高上限或精简入参</td>
+</tr>
+<tr>
+<td>Strict 违例或未知工具</td>
+<td>拦截并报字段错误，不拖垮只读</td>
+<td>启用 <code>strict: true</code> / <code>VALIDATED</code></td>
+</tr>
+<tr>
+<td>高危写操作混发</td>
+<td>拦退款；草稿须人工确认并校版本</td>
+<td>服务端做 RBAC 与资金幂等键</td>
+</tr>
+<tr>
+<td>重复调用死循环</td>
+<td>规范签名去重并触发 <code>circuit_open</code></td>
+<td>会话级限总步数、耗时与 Token</td>
+</tr>
+<tr>
+<td>Gemini 缺签名</td>
+<td>标出 <code>400</code> 风险，演示透传或哨兵</td>
+<td>持久化完整元数据，禁裁剪丢弃</td>
+</tr>
+<tr>
+<td>Fail-Fast 跳过</td>
+<td>默认补齐跳过项；提供漏填对照</td>
+<td>历史裁剪以完整工具回合为单位</td>
+</tr>
+</tbody>
+</table>
+<h2 id="section-5"><a class="headerlink" href="#section-5" title="验证成功与失败路径"></a>验证成功与失败路径</h2>
+<p>工作台可逐一验证以下路径（均为本地模拟响应与固定数据）：</p>
+<ol>
+<li><strong>三家并发基线</strong>：样本 1 下切换 OpenAI / Claude / Gemini，均保持 <code>2 : 2</code> 配对，Gemini 完整透传 <code>sig_g3_turn1_parallel_9f2a</code>。</li>
+<li><strong>截断、Strict 与人工门控</strong>：样本 2 捕获半截 JSON 并放行同批第 2 条；样本 3 拦下 <code>"2"</code> 类型错与多余键；样本 4 拦下直接退款，点击「确认写入本地补偿草稿（仅内存）」后工作区升至 <code>rev 2</code>。</li>
+<li><strong>熔断、签名与跳过对照</strong>：样本 5 触发 <code>circuit_open</code>；样本 6 切「填充官方哨兵」消除 <code>400</code> 风险；样本 7 切「错误对照：跳过失败/被跳过 ID」暴露 <code>3 : 0</code> 失衡报警。底部校验器点击「填入 3:3 严格配对合规配置」后三家同步合规。</li>
+</ol>
+<p>本地离线验证命令（Node.js 20+）：</p>
+<div class="tech-code"><div class="tech-code-label">sh</div><pre><code class="language-sh">npm<span class="w"> </span>ci
+npm<span class="w"> </span>run<span class="w"> </span>typecheck
+npm<span class="w"> </span><span class="nb">test</span>
+npm<span class="w"> </span>run<span class="w"> </span>build
+</code></pre></div>
+<h2 id="section-6"><a class="headerlink" href="#section-6" title="还可以怎么扩展"></a>还可以怎么扩展</h2>
+<p>生产网关落地时建议补两道守卫：一是在消息入库前断言「调用 ID 与响应 ID 集合完全相等」，裁剪历史窗口时整组保留工具回合；二是按工具名统计 <code>schema_violation</code> 与 <code>circuit_open</code> 占比，占比偏高时优先优化工具描述与错误提示，让模型一次纠偏。</p>
+</div>
+<!-- copyright -->
+<div class="declare">
+<ul class="post-copyright">
+<li>
+<i class="ri-copyright-line"></i>
+<strong>Copyright： </strong>
+
+          Copyright is owned by the author. For commercial reprints, please contact the author for authorization. For non-commercial reprints, please indicate the source.
+
+        </li>
+</ul>
+</div>
+<footer class="article-footer">
+<div class="share-btn">
+<span class="share-sns share-outer">
+<i class="ri-share-forward-line"></i>
+        分享
+      </span>
+<div class="share-wrap">
+<i class="arrow"></i>
+<div class="share-icons">
+<a class="weibo share-sns" data-type="weibo" href="javascript:;">
+<i class="ri-weibo-fill"></i>
+</a>
+<a class="weixin share-sns wxFab" data-type="weixin" href="javascript:;">
+<i class="ri-wechat-fill"></i>
+</a>
+<a class="qq share-sns" data-type="qq" href="javascript:;">
+<i class="ri-qq-fill"></i>
+</a>
+<a class="douban share-sns" data-type="douban" href="javascript:;">
+<i class="ri-douban-line"></i>
+</a>
+<!-- <a class="qzone share-sns" href="javascript:;" data-type="qzone">
+            <i class="icon icon-qzone"></i>
+          </a> -->
+<a class="facebook share-sns" data-type="facebook" href="javascript:;">
+<i class="ri-facebook-circle-fill"></i>
+</a>
+<a class="twitter share-sns" data-type="twitter" href="javascript:;">
+<i class="ri-twitter-fill"></i>
+</a>
+<a class="google share-sns" data-type="google" href="javascript:;">
+<i class="ri-google-fill"></i>
+</a>
+</div>
+</div>
+</div>
+<div class="wx-share-modal">
+<a class="modal-close" href="javascript:;"><i class="ri-close-circle-line"></i></a>
+<p>扫一扫，分享到微信</p>
+<div class="wx-qrcode">
+<img alt="微信分享二维码" src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&amp;data=https%3A%2F%2Fmengfeng.github.io%2F2026%2F12%2F08%2Ftool-use-parallel-pairing-strict-circuit-breaker%2F"/>
+</div>
+</div>
+<div id="share-mask"></div>
+<ul class="article-tag-list" itemprop="keywords"><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Agent/" rel="tag">Agent</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Tool-Use/" rel="tag">Tool Use</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Function-Calling/" rel="tag">Function Calling</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Vue/" rel="tag">Vue</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/TypeScript/" rel="tag">TypeScript</a></li></ul>
+</footer>
+</div>
+<nav class="article-nav">
+<a class="article-nav-link" href="/2026/12/07/prompt-caching-prefix-stability/">
+<strong class="article-nav-caption">下一篇</strong>
+<div class="article-nav-title">同样发了长上下文，为什么 Prompt Caching 还是没命中？拆解前缀漂移、门槛与跨厂商缓存规则</div>
+</a>
+</nav>
+<link href="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.js"></script>
+<script src="https://cdn.staticfile.org/blueimp-md5/2.19.0/js/md5.min.js"></script>
+</article>
+</section>
+<footer class="footer">
+<div class="outer">
+<ul>
+<li>
+        Copyrights ©
+        2022-2026
+        <i class="ri-heart-fill heart_icon"></i> alan_mf
+      </li>
+</ul>
+<ul>
+<li>
+</li>
+</ul>
+<ul>
+<li>
+<span aria-label="全站访问统计" class="site-stats" role="group">
+<span class="site-stat"><i aria-hidden="true" class="ri-user-3-fill"></i><span class="site-stat-label">全站访客</span><span class="site-stat-value" id="busuanzi_value_site_uv">—</span></span>
+<span class="site-stat"><i aria-hidden="true" class="ri-eye-fill"></i><span class="site-stat-label">累计浏览</span><span class="site-stat-value" id="busuanzi_value_site_pv">—</span></span>
+<span class="site-stats-status" role="status">统计加载中…</span>
+</span>
+</li>
+</ul>
+<ul>
+</ul>
+<ul>
+</ul>
+<ul>
+<li>
+<!-- cnzz统计 -->
+<script src="https://s9.cnzz.com/z_stat.php?id=1278069914&amp;web_id=1278069914" type="text/javascript"></script>
+</li>
+</ul>
+</div>
+</footer>
+</main>
+<div class="float_btns">
+<div class="totop" id="totop">
+<i class="ri-arrow-up-line"></i>
+</div>
+<div class="todark" id="todark">
+<i class="ri-moon-line"></i>
+</div>
+</div>
+<aside class="sidebar on">
+<button aria-label="切换导航菜单" class="navbar-toggle"></button>
+<nav class="navbar">
+<div class="logo">
+<a href="/"><img alt="艺术码畜" src="/images/ayer-side.svg"/></a>
+</div>
+<ul class="nav nav-main">
+<li class="nav-item">
+<a class="nav-item-link" href="/">主页</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/archives">归档</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/categories">分类</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags">标签</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags/%E6%97%85%E8%A1%8C/">旅行</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="https://www.zcool.com.cn/u/21686563" rel="noopener" target="_blank">摄影</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/friends">友链</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/about">关于我</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/player">播放器</a>
+</li>
+</ul>
+</nav>
+<nav class="navbar navbar-bottom">
+<ul class="nav">
+<li class="nav-item">
+<button aria-label="搜索文章" class="nav-item-link nav-item-search" title="搜索文章" type="button">
+<i aria-hidden="true" class="ri-search-line"></i>
+</button>
+<a class="nav-item-link" href="/atom.xml" target="_blank" title="RSS Feed">
+<i class="ri-rss-line"></i>
+</a>
+</li>
+</ul>
+</nav>
+<div class="search-form-wrap">
+<div class="local-search local-search-plugin">
+<input aria-label="搜索文章" class="local-search-input" id="local-search-input" placeholder="搜索文章..." type="search"/>
+<div class="local-search-result" id="local-search-result"></div>
+</div>
+</div>
+</aside>
+<div id="mask"></div>
+<!-- #reward -->
+<div id="reward">
+<span class="close"><i class="ri-close-line"></i></span>
+<p class="reward-p"><i class="ri-cup-line"></i>请我喝杯咖啡吧~</p>
+<div class="reward-box">
+<div class="reward-item">
+<img alt="支付宝收款码" class="reward-img" src="/images/zfb.jpeg"/>
+<span class="reward-type">支付宝</span>
+</div>
+<div class="reward-item">
+<img alt="微信收款码" class="reward-img" src="/images/wx.jpeg"/>
+<span class="reward-type">微信</span>
+</div>
+</div>
+</div>
+<script src="/js/jquery-3.6.0.min.js"></script>
+<script src="/js/lazyload.min.js"></script>
+<!-- Tocbot -->
+<script src="/js/tocbot.min.js"></script>
+<script>
+  tocbot.init({
+    tocSelector: ".tocbot",
+    contentSelector: ".article-entry",
+    headingSelector: "h1, h2, h3, h4, h5, h6",
+    hasInnerContainers: true,
+    scrollSmooth: true,
+    scrollContainer: "main",
+    positionFixedSelector: ".tocbot",
+    positionFixedClass: "is-position-fixed",
+    fixedSidebarOffset: "auto",
+  });
+</script>
+<script src="/dist/main.js"></script>
+<!-- ImageViewer -->
+<!-- Root element of PhotoSwipe. Must have class pswp. -->
+<div aria-hidden="true" class="pswp" role="dialog" tabindex="-1">
+<!-- Background of PhotoSwipe.
+         It's a separate element as animating opacity is faster than rgba(). -->
+<div class="pswp__bg"></div>
+<!-- Slides wrapper with overflow:hidden. -->
+<div class="pswp__scroll-wrap">
+<!-- Container that holds slides.
+            PhotoSwipe keeps only 3 of them in the DOM to save memory.
+            Don't modify these 3 pswp__item elements, data is added later on. -->
+<div class="pswp__container">
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+</div>
+<!-- Default (PhotoSwipeUI_Default) interface on top of sliding area. Can be changed. -->
+<div class="pswp__ui pswp__ui--hidden">
+<div class="pswp__top-bar">
+<!--  Controls are self-explanatory. Order can be changed. -->
+<div class="pswp__counter"></div>
+<button class="pswp__button pswp__button--close" title="Close (Esc)"></button>
+<button class="pswp__button pswp__button--share" style="display:none" title="Share"></button>
+<button class="pswp__button pswp__button--fs" title="Toggle fullscreen"></button>
+<button class="pswp__button pswp__button--zoom" title="Zoom in/out"></button>
+<!-- Preloader demo http://codepen.io/dimsemenov/pen/yyBWoR -->
+<!-- element will get class pswp__preloader--active when preloader is running -->
+<div class="pswp__preloader">
+<div class="pswp__preloader__icn">
+<div class="pswp__preloader__cut">
+<div class="pswp__preloader__donut"></div>
+</div>
+</div>
+</div>
+</div>
+<div class="pswp__share-modal pswp__share-modal--hidden pswp__single-tap">
+<div class="pswp__share-tooltip"></div>
+</div>
+<button class="pswp__button pswp__button--arrow--left" title="Previous (arrow left)">
+</button>
+<button class="pswp__button pswp__button--arrow--right" title="Next (arrow right)">
+</button>
+<div class="pswp__caption">
+<div class="pswp__caption__center"></div>
+</div>
+</div>
+</div>
+</div>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.css" rel="stylesheet"/>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/default-skin/default-skin.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.js"></script>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe-ui-default.min.js"></script>
+<script>
+    function viewer_init() {
+        let pswpElement = document.querySelectorAll('.pswp')[0];
+        let $imgArr = document.querySelectorAll(('.article-entry img:not(.reward-img)'))
+
+        $imgArr.forEach(($em, i) => {
+            $em.onclick = () => {
+                // slider展开状态
+                // todo: 这样不好，后面改成状态
+                if (document.querySelector('.left-col.show')) return
+                let items = []
+                $imgArr.forEach(($em2, i2) => {
+                    let img = $em2.getAttribute('data-idx', i2)
+                    let src = $em2.getAttribute('data-target') || $em2.getAttribute('src')
+                    let title = $em2.getAttribute('alt')
+                    // 获得原图尺寸
+                    const image = new Image()
+                    image.src = src
+                    items.push({
+                        src: src,
+                        w: image.width || $em2.width,
+                        h: image.height || $em2.height,
+                        title: title
+                    })
+                })
+                var gallery = new PhotoSwipe(pswpElement, PhotoSwipeUI_Default, items, {
+                    index: parseInt(i)
+                });
+                gallery.init()
+            }
+        })
+    }
+    viewer_init()
+</script>
+<!-- MathJax -->
+<!-- Katex -->
+<!-- busuanzi  -->
+<script src="/js/busuanzi-2.3.pure.min.js"></script>
+<!-- ClickLove -->
+<!-- ClickBoom1 -->
+<script src="https://cdn.staticfile.org/animejs/3.2.1/anime.min.js"></script>
+<script src="/js/clickBoom1.js"></script>
+<!-- ClickBoom2 -->
+<!-- CodeCopy -->
+<link href="/css/clipboard.css" rel="stylesheet">
+<script src="https://cdn.staticfile.org/clipboard.js/2.0.10/clipboard.min.js"></script>
+<script>
+  function wait(callback, seconds) {
+    var timelag = null;
+    timelag = window.setTimeout(callback, seconds);
+  }
+  !function (e, t, a) {
+    var initCopyCode = function(){
+      var copyHtml = '';
+      copyHtml += '<button class="btn-copy" data-clipboard-snippet="">';
+      copyHtml += '<i class="ri-file-copy-2-line"></i><span>COPY</span>';
+      copyHtml += '</button>';
+      $(".highlight .code pre").before(copyHtml);
+      $(".article pre code").before(copyHtml);
+      var clipboard = new ClipboardJS('.btn-copy', {
+        target: function(trigger) {
+          return trigger.nextElementSibling;
+        }
+      });
+      clipboard.on('success', function(e) {
+        let $btn = $(e.trigger);
+        $btn.addClass('copied');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-checkbox-circle-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPIED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-checkbox-circle-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+      clipboard.on('error', function(e) {
+        e.clearSelection();
+        let $btn = $(e.trigger);
+        $btn.addClass('copy-failed');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-time-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPY FAILED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-time-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+    }
+    initCopyCode();
+  }(window, document);
+</script>
+<!-- CanvasBackground -->
+<script>
+  if (window.mermaid) {
+    mermaid.initialize({ theme: "forest" });
+  }
+</script>
+<style>
+    #music {
+        position: fixed;
+        right: 15px;
+        bottom: 0;
+        z-index: 998;
+    }
+</style>
+</link></div>
+</body>
+</html>

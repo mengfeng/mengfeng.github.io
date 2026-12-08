@@ -370,6 +370,9 @@
     <loc>https://mengfeng.github.io/2026/12/07/prompt-caching-prefix-stability/</loc>
   </url>
   <url>
+    <loc>https://mengfeng.github.io/2026/12/08/tool-use-parallel-pairing-strict-circuit-breaker/</loc>
+  </url>
+  <url>
     <loc>https://mengfeng.github.io/about/</loc>
   </url>
   <url>
@@ -823,6 +826,9 @@
     <loc>https://mengfeng.github.io/tags/CI/</loc>
   </url>
   <url>
+    <loc>https://mengfeng.github.io/tags/Function-Calling/</loc>
+  </url>
+  <url>
     <loc>https://mengfeng.github.io/tags/Harness/</loc>
   </url>
   <url>
@@ -833,6 +839,9 @@
   </url>
   <url>
     <loc>https://mengfeng.github.io/tags/Python/</loc>
+  </url>
+  <url>
+    <loc>https://mengfeng.github.io/tags/Tool-Use/</loc>
   </url>
   <url>
     <loc>https://mengfeng.github.io/tags/TypeScript/</loc>

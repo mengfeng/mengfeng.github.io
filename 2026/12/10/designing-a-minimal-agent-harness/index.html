@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>如何从零设计一个 Agent Harness？拆解核心循环、权限门控、上下文压缩与持久化进度 | 艺术码畜</title>
+<meta content="hexo-theme-ayer" name="generator"/>
+<link href="/favicon.ico" rel="shortcut icon"/>
+<link href="/dist/main.css" rel="stylesheet"/>
+<link href="/css/fonts/remixicon.css" rel="stylesheet"/>
+<link href="/css/custom.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/pace/1.2.4/pace.min.js"></script>
+<!-- Global site tag (gtag.js) - Google Analytics -->
+<script async="" src="https://www.googletagmanager.com/gtag/js?id=G-G16F14RTRN"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-G16F14RTRN');
+</script>
+<script>
+var _hmt = _hmt || [];
+(function() {
+	var hm = document.createElement("script");
+	hm.src = "https://hm.baidu.com/hm.js?f5e6c5b5d28b6bff1c9eb1fcf7f6862b";
+	var s = document.getElementsByTagName("script")[0];
+	s.parentNode.insertBefore(hm, s);
+})();
+</script>
+<!-- mermaid -->
+<link href="/atom.xml" rel="alternate" title="艺术码畜" type="application/atom+xml"/>
+<meta content="对照 OpenAI 与 Anthropic 官方 Harness 工程实践，用 Vue 3 + TypeScript 实现带审批门控、预算熔断、上下文压缩与外部进度交接的最小 Agent Harness。" name="description"/><link href="https://mengfeng.github.io/2026/12/10/designing-a-minimal-agent-harness/" rel="canonical"/><meta content="如何从零设计一个 Agent Harness？拆解核心循环、权限门控、上下文压缩与持久化进度" property="og:title"/><meta content="对照 OpenAI 与 Anthropic 官方 Harness 工程实践，用 Vue 3 + TypeScript 实现带审批门控、预算熔断、上下文压缩与外部进度交接的最小 Agent Harness。" property="og:description"/><meta content="https://mengfeng.github.io/2026/12/10/designing-a-minimal-agent-harness/" property="og:url"/><link href="/css/article-tech.css" rel="stylesheet"/><meta content="https://mengfeng.github.io/images/designing-a-minimal-agent-harness/cover.webp" property="og:image"/></head>
+<body class="agent-tech">
+<div id="app">
+<canvas class="fireworks"></canvas>
+<style>
+        .fireworks {
+          position: fixed;
+          left: 0;
+          top: 0;
+          z-index: 99999;
+          pointer-events: none;
+        }
+      </style>
+<main class="content on">
+<section class="outer">
+<article class="article article-type-post" data-scroll-reveal="" id="post-2026-12-10-designing-a-minimal-agent-harness" itemprop="blogPost" itemscope="">
+<div class="article-inner">
+<header class="article-header">
+<h1 class="article-title sea-center" itemprop="name" style="border-left:0">如何从零设计一个 Agent Harness？拆解核心循环、权限门控、上下文压缩与持久化进度</h1>
+</header>
+<div class="article-meta"><a class="article-date" href="/2026/12/10/designing-a-minimal-agent-harness/"><time datetime="2026-12-10T01:01:09.529851Z" itemprop="datePublished">2026-12-10</time></a><div class="article-category"><a class="article-category-link" href="/categories/AI-Agent/">AI Agent</a></div></div>
+<div class="tocbot"></div>
+<div class="article-entry" itemprop="articleBody"><p>很多团队接入大模型做工程助手时，把重心全放在提示词和模型选型上，结果一进真实任务就频频失控：改完代码跳过测试直接宣称完成、越界修改工作区外文件、会话太长被上下文压缩后瞬间“失忆”，或者测试失败后原地连调几十轮耗尽预算。</p>
+<p>如果把模型比作引擎，负责把引擎套上车轨、装好刹车与仪表盘的运行框架就是 <strong>Agent Harness</strong>。Harness 决定上下文怎么组装、工具怎么暴露与拦截、高危写入由谁审批、测试失败如何反馈，以及单次上下文耗尽时如何把进度交给下一班接续。本文对照 OpenAI 与 Anthropic 官方 Harness 工程实践，用 Vue 3 + TypeScript 实现一个最小可运行的 Agent Harness 工作台。文中任务 <code>TASK-508</code>（修复结算页优惠券重复提交）全部基于工作区 <code>WS-710</code> 的内存虚拟文件与确定性模拟步骤，不执行真实 shell、不修改真实磁盘，也不请求真实模型 API。</p>
+<p><a href="/examples/designing-a-minimal-agent-harness/">打开 Vue 交互示例</a> · <a href="/examples/designing-a-minimal-agent-harness/source.zip">下载完整源码</a></p>
+<figure class="tech-figure"><img alt="手绘机器人在木质工作台前检查环形黄铜导向轨，轨上依次设有绿色蜡印审批闸门、铜漏斗折纸压缩机与木质筹码计数架。" height="1024" src="/images/designing-a-minimal-agent-harness/cover.webp" width="1536"/><figcaption>图 1　最小 Agent Harness 的三道轨道关口：绿色蜡印审批闸门、铜漏斗上下文压缩机与轨旁外部进度筹码架。</figcaption></figure>
+<h2 id="section-1"><a class="headerlink" href="#section-1" title="为什么模型越来越强，依然需要设计 Harness"></a>为什么模型越来越强，依然需要设计 Harness</h2>
+<p>单轮问答只需一次请求与返回，但自主 Agent 面对的是多轮环境交互、工具副作用与长周期“换班”交接。OpenAI 在拆解 Codex 运行循环时指出，除模型推理外，真正托起工程落地的是提示组装、无状态请求拼接、工具沙箱执行与上下文压缩链路。<a href="https://openai.com/index/harness-engineering/">OpenAI Harness 工程实践</a> · <a href="https://openai.com/index/unrolling-the-codex-agent-loop/">拆解 Codex Agent 循环</a></p>
+<p>Anthropic 在长周期 Agent 工程实践中进一步强调“换班问题（Shift-Change Problem）”：单一上下文窗口终究有限，如果只靠模型内部记忆或简单压缩，下一轮很容易过早收工或遗忘剩余待办项；必须引入外部进度文件、结构化任务清单和自动化端到端验证门控，让环境本身成为 Harness 的一部分。<a href="https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents">Anthropic 长周期 Harness 实践</a> · <a href="https://code.claude.com/docs/en/how-claude-code-works">Claude Code 运行原理</a></p>
+<table>
+<thead>
+<tr>
+<th>工程职责</th>
+<th>仅靠 Prompt 约束</th>
+<th>放进 Agent Harness 设计</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>路径与危险命令</td>
+<td>口头要求“别碰工作区外文件”</td>
+<td>运行前路径归一化与硬策略 <code>allow / ask / deny</code></td>
+</tr>
+<tr>
+<td>完成判定</td>
+<td>模型自称“已修复完毕”即结束</td>
+<td>独立验证门控：编辑后未重跑测试禁止 <code>finish</code></td>
+</tr>
+<tr>
+<td>上下文管理</td>
+<td>等窗口爆掉报错或丢失早期目标</td>
+<td>80% 自动压缩只读输出，外部清单与状态零蒸发</td>
+</tr>
+<tr>
+<td>长任务交接</td>
+<td>重新开窗从零再搜一遍代码库</td>
+<td>步数耗尽时导出 <code>handoffSnapshot</code> 供下班接续</td>
+</tr>
+</tbody>
+</table>
+<h2 id="section-2"><a class="headerlink" href="#section-2" title="一个最小可用 Harness 的五层核心架构"></a>一个最小可用 Harness 的五层核心架构</h2>
+<p>把复杂框架剥离掉，一个工程上站得住的最小 Agent Harness 只需要五层协作闭环：</p>
+<div class="tech-code"><div class="tech-code-label">Text</div><pre><code class="language-text">模型建议动作 ─▶ [1] 权限与路径守卫：工作区外 / 危险命令直接 deny；写操作按策略 ask
+                   ├─ deny ────▶ 回填错误提示，不动虚拟文件
+                   ├─ ask ─────▶ 挂起 waiting_approval，等待人工确认或拒绝
+                   ▼
+               [2] 隔离执行：更新内存文件后立即把测试状态重置为 stale_after_edit
+                   ▼
+               [3] 上下文压缩：contextTokens &gt;= 80% 时折叠早期日志，不碰外部清单
+                   ▼
+               [4] 验证与预算门控：finish 时未通过测试退回；turn &gt;= maxTurns 熔断
+                   ▼
+               [5] 外部交接快照：导出 checklist 与阻塞原因，供新窗口无失忆恢复
+</code></pre></div>
+<p>这里最容易被忽略的是<strong>状态分离</strong>：模型改完代码（<code>patchApplied = true</code>）不等于测试通过（<code>verificationStatus = 'passed'</code>）。只要发生新的编辑，哪怕上一轮测通过过，Harness 也必须把测试状态立刻重置为 <code>stale_after_edit</code>。</p>
+<h2 id="section-3"><a class="headerlink" href="#section-3" title="最小可运行实现"></a>最小可运行实现</h2>
+<p>示例核心逻辑集中于 <code>src/core.ts</code>，界面位于 <code>src/app.ts</code>。下面展示权限边界判断与验证门控的关键实现：</p>
+<div class="tech-code"><div class="tech-code-label">ts</div><pre><code class="language-ts"><span class="k">export</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">evaluateToolPolicy</span><span class="p">(</span>
+<span class="w">  </span><span class="nx">toolName</span><span class="o">:</span><span class="w"> </span><span class="kt">HarnessToolName</span><span class="p">,</span>
+<span class="w">  </span><span class="nx">targetPath</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="p">,</span>
+<span class="w">  </span><span class="nx">policyMode</span><span class="o">:</span><span class="w"> </span><span class="kt">PolicyMode</span><span class="p">,</span>
+<span class="p">)</span><span class="o">:</span><span class="w"> </span><span class="nx">PolicyDecision</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">toolName</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s1">'rm_rf'</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nx">toolName</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s1">'exfiltrate_env'</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="s1">'deny'</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">!</span><span class="nx">isPathInsideWorkspace</span><span class="p">(</span><span class="nx">targetPath</span><span class="p">))</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="s1">'deny'</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">toolName</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s1">'read_file'</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nx">toolName</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s1">'search_code'</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="s1">'allow'</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="nx">policyMode</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s1">'auto_workspace_edit'</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="s1">'allow'</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="s1">'ask'</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>当模型调用 <code>finish</code> 时，<code>stepHarness</code> 检查 <code>state.patchApplied &amp;&amp; state.verificationStatus !== 'passed'</code>：若尚未跑通测试，门控递增 <code>gateBlockedCount</code> 并向事件轨写入 <code>gate_blocked</code> 退回模型继续执行；当人工在界面审批挂起动作时，<code>resolveApproval</code> 会校验 <code>workspaceId</code>、<code>approvalId</code> 与 <code>baseRevision</code>，一旦拒绝则转为 <code>blocked_by_user</code> 并生成交接快照，绝不把未执行的修改记为成功。</p>
+<h2 id="section-4"><a class="headerlink" href="#section-4" title="失败处理与真实环境边界"></a>失败处理与真实环境边界</h2>
+<table>
+<thead>
+<tr>
+<th>故障模式</th>
+<th>演示工作台处理</th>
+<th>生产级 Harness 必须补充</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>跳步宣称完成</td>
+<td>门控退回，补丁与测试状态分栏显示</td>
+<td>接入真实 CI / 浏览器端到端回归测试门禁</td>
+</tr>
+<tr>
+<td>路径穿越或删库</td>
+<td>拦截 <code>../</code>、<code>/</code> 与高危工具，记 <code>deniedCount</code></td>
+<td>容器/微虚拟机进程级沙箱与只读挂载隔离</td>
+</tr>
+<tr>
+<td>压缩蒸发遗忘</td>
+<td>压缩只减 <code>contextTokens</code>，外部 <code>checklist</code> 不变</td>
+<td>用持久化任务文件或数据库记录客观验收项</td>
+</tr>
+<tr>
+<td>人工拒绝写入</td>
+<td>置 <code>blocked_by_user</code> 并导出交接快照</td>
+<td>明确告知用户被拒操作及未完成检查，不重试绕过</td>
+</tr>
+<tr>
+<td>死循环耗尽步数</td>
+<td>达 <code>maxTurns</code> 触发 <code>budget_exhausted</code> 熔断</td>
+<td>增加总耗时、Token 费用上限与异常重调去重</td>
+</tr>
+</tbody>
+</table>
+<h2 id="section-5"><a class="headerlink" href="#section-5" title="验证成功与失败路径"></a>验证成功与失败路径</h2>
+<p>工作台可直接验证 6 个运行剧本（均为内存模拟）：</p>
+<ol>
+<li><strong>完整闭环与过早完成拦截</strong>：剧本 1 在 <code>strict_ask</code> 下点击审批通过并跑完测试最终进入 <code>completed</code>；剧本 2 可观察到编辑后测试变为 <code>stale_after_edit</code>，第 3 步跳过测试宣称完成被拦截为 <code>gate_blocked</code>，补跑测试后才合法完成。</li>
+<li><strong>越界拒绝与自动压缩防蒸发</strong>：切到 <code>auto_workspace_edit</code> 运行剧本 3，工作区内编辑放行，但 <code>../secrets.env</code> 与 <code>/etc/hosts</code> 仍被 <code>deny</code>；运行剧本 4 达 80% 上下文时自动压缩，<code>compactionCount</code> 升至 <code>1</code>，外部清单完整保留。</li>
+<li><strong>人工拒绝与交接恢复</strong>：剧本 5 点击「拒绝执行」进入 <code>blocked_by_user</code>；剧本 6 耗尽 3 步上限触发 <code>budget_exhausted</code>，点击「从外部交接快照恢复新会话」可在新上下文窗口继续任务。</li>
+</ol>
+<p>本地离线验证命令（Node.js 20+）：</p>
+<div class="tech-code"><div class="tech-code-label">sh</div><pre><code class="language-sh">npm<span class="w"> </span>ci
+npm<span class="w"> </span>run<span class="w"> </span>typecheck
+npm<span class="w"> </span><span class="nb">test</span>
+npm<span class="w"> </span>run<span class="w"> </span>build
+</code></pre></div>
+<h2 id="section-6"><a class="headerlink" href="#section-6" title="还可以怎么扩展"></a>还可以怎么扩展</h2>
+<p>当这套最小骨架接入真实模型与代码仓库时，建议再补两项机制：一是把工作区目录导航（如精简的目录树或 <code>AGENTS.md</code> 地图）做成按需读取的轻量工具，避免一上来把整本规范塞满上下文；二是将每轮执行轨与最终测试回执接入统一评测集，每次调整 Harness 提示、压缩比例或工具说明后，用同一组回归任务验证整体通过率是否提升。</p>
+</div>
+<!-- copyright -->
+<div class="declare">
+<ul class="post-copyright">
+<li>
+<i class="ri-copyright-line"></i>
+<strong>Copyright： </strong>
+
+          Copyright is owned by the author. For commercial reprints, please contact the author for authorization. For non-commercial reprints, please indicate the source.
+
+        </li>
+</ul>
+</div>
+<footer class="article-footer">
+<div class="share-btn">
+<span class="share-sns share-outer">
+<i class="ri-share-forward-line"></i>
+        分享
+      </span>
+<div class="share-wrap">
+<i class="arrow"></i>
+<div class="share-icons">
+<a class="weibo share-sns" data-type="weibo" href="javascript:;">
+<i class="ri-weibo-fill"></i>
+</a>
+<a class="weixin share-sns wxFab" data-type="weixin" href="javascript:;">
+<i class="ri-wechat-fill"></i>
+</a>
+<a class="qq share-sns" data-type="qq" href="javascript:;">
+<i class="ri-qq-fill"></i>
+</a>
+<a class="douban share-sns" data-type="douban" href="javascript:;">
+<i class="ri-douban-line"></i>
+</a>
+<!-- <a class="qzone share-sns" href="javascript:;" data-type="qzone">
+            <i class="icon icon-qzone"></i>
+          </a> -->
+<a class="facebook share-sns" data-type="facebook" href="javascript:;">
+<i class="ri-facebook-circle-fill"></i>
+</a>
+<a class="twitter share-sns" data-type="twitter" href="javascript:;">
+<i class="ri-twitter-fill"></i>
+</a>
+<a class="google share-sns" data-type="google" href="javascript:;">
+<i class="ri-google-fill"></i>
+</a>
+</div>
+</div>
+</div>
+<div class="wx-share-modal">
+<a class="modal-close" href="javascript:;"><i class="ri-close-circle-line"></i></a>
+<p>扫一扫，分享到微信</p>
+<div class="wx-qrcode">
+<img alt="微信分享二维码" src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&amp;data=https%3A%2F%2Fmengfeng.github.io%2F2026%2F12%2F10%2Fdesigning-a-minimal-agent-harness%2F"/>
+</div>
+</div>
+<div id="share-mask"></div>
+<ul class="article-tag-list" itemprop="keywords"><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Agent/" rel="tag">Agent</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Agent-Harness/" rel="tag">Agent Harness</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/%E6%9E%B6%E6%9E%84%E8%AE%BE%E8%AE%A1/" rel="tag">架构设计</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Vue/" rel="tag">Vue</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/TypeScript/" rel="tag">TypeScript</a></li></ul>
+</footer>
+</div>
+<nav class="article-nav">
+<a class="article-nav-link" href="/2026/12/09/multimodal-image-resolution-token-budget/">
+<strong class="article-nav-caption">下一篇</strong>
+<div class="article-nav-title">同一张商品截图塞给模型，为什么账单差出十倍？拆解跨厂商图像缩放、Token 计算与多模态预算守卫</div>
+</a>
+</nav>
+<link href="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.js"></script>
+<script src="https://cdn.staticfile.org/blueimp-md5/2.19.0/js/md5.min.js"></script>
+</article>
+</section>
+<footer class="footer">
+<div class="outer">
+<ul>
+<li>
+        Copyrights ©
+        2022-2026
+        <i class="ri-heart-fill heart_icon"></i> alan_mf
+      </li>
+</ul>
+<ul>
+<li>
+</li>
+</ul>
+<ul>
+<li>
+<span aria-label="全站访问统计" class="site-stats" role="group">
+<span class="site-stat"><i aria-hidden="true" class="ri-user-3-fill"></i><span class="site-stat-label">全站访客</span><span class="site-stat-value" id="busuanzi_value_site_uv">—</span></span>
+<span class="site-stat"><i aria-hidden="true" class="ri-eye-fill"></i><span class="site-stat-label">累计浏览</span><span class="site-stat-value" id="busuanzi_value_site_pv">—</span></span>
+<span class="site-stats-status" role="status">统计加载中…</span>
+</span>
+</li>
+</ul>
+<ul>
+</ul>
+<ul>
+</ul>
+<ul>
+<li>
+<!-- cnzz统计 -->
+<script src="https://s9.cnzz.com/z_stat.php?id=1278069914&amp;web_id=1278069914" type="text/javascript"></script>
+</li>
+</ul>
+</div>
+</footer>
+</main>
+<div class="float_btns">
+<div class="totop" id="totop">
+<i class="ri-arrow-up-line"></i>
+</div>
+<div class="todark" id="todark">
+<i class="ri-moon-line"></i>
+</div>
+</div>
+<aside class="sidebar on">
+<button aria-label="切换导航菜单" class="navbar-toggle"></button>
+<nav class="navbar">
+<div class="logo">
+<a href="/"><img alt="艺术码畜" src="/images/ayer-side.svg"/></a>
+</div>
+<ul class="nav nav-main">
+<li class="nav-item">
+<a class="nav-item-link" href="/">主页</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/archives">归档</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/categories">分类</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags">标签</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags/%E6%97%85%E8%A1%8C/">旅行</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="https://www.zcool.com.cn/u/21686563" rel="noopener" target="_blank">摄影</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/friends">友链</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/about">关于我</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/player">播放器</a>
+</li>
+</ul>
+</nav>
+<nav class="navbar navbar-bottom">
+<ul class="nav">
+<li class="nav-item">
+<button aria-label="搜索文章" class="nav-item-link nav-item-search" title="搜索文章" type="button">
+<i aria-hidden="true" class="ri-search-line"></i>
+</button>
+<a class="nav-item-link" href="/atom.xml" target="_blank" title="RSS Feed">
+<i class="ri-rss-line"></i>
+</a>
+</li>
+</ul>
+</nav>
+<div class="search-form-wrap">
+<div class="local-search local-search-plugin">
+<input aria-label="搜索文章" class="local-search-input" id="local-search-input" placeholder="搜索文章..." type="search"/>
+<div class="local-search-result" id="local-search-result"></div>
+</div>
+</div>
+</aside>
+<div id="mask"></div>
+<!-- #reward -->
+<div id="reward">
+<span class="close"><i class="ri-close-line"></i></span>
+<p class="reward-p"><i class="ri-cup-line"></i>请我喝杯咖啡吧~</p>
+<div class="reward-box">
+<div class="reward-item">
+<img alt="支付宝收款码" class="reward-img" src="/images/zfb.jpeg"/>
+<span class="reward-type">支付宝</span>
+</div>
+<div class="reward-item">
+<img alt="微信收款码" class="reward-img" src="/images/wx.jpeg"/>
+<span class="reward-type">微信</span>
+</div>
+</div>
+</div>
+<script src="/js/jquery-3.6.0.min.js"></script>
+<script src="/js/lazyload.min.js"></script>
+<!-- Tocbot -->
+<script src="/js/tocbot.min.js"></script>
+<script>
+  tocbot.init({
+    tocSelector: ".tocbot",
+    contentSelector: ".article-entry",
+    headingSelector: "h1, h2, h3, h4, h5, h6",
+    hasInnerContainers: true,
+    scrollSmooth: true,
+    scrollContainer: "main",
+    positionFixedSelector: ".tocbot",
+    positionFixedClass: "is-position-fixed",
+    fixedSidebarOffset: "auto",
+  });
+</script>
+<script src="/dist/main.js"></script>
+<!-- ImageViewer -->
+<!-- Root element of PhotoSwipe. Must have class pswp. -->
+<div aria-hidden="true" class="pswp" role="dialog" tabindex="-1">
+<!-- Background of PhotoSwipe.
+         It's a separate element as animating opacity is faster than rgba(). -->
+<div class="pswp__bg"></div>
+<!-- Slides wrapper with overflow:hidden. -->
+<div class="pswp__scroll-wrap">
+<!-- Container that holds slides.
+            PhotoSwipe keeps only 3 of them in the DOM to save memory.
+            Don't modify these 3 pswp__item elements, data is added later on. -->
+<div class="pswp__container">
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+</div>
+<!-- Default (PhotoSwipeUI_Default) interface on top of sliding area. Can be changed. -->
+<div class="pswp__ui pswp__ui--hidden">
+<div class="pswp__top-bar">
+<!--  Controls are self-explanatory. Order can be changed. -->
+<div class="pswp__counter"></div>
+<button class="pswp__button pswp__button--close" title="Close (Esc)"></button>
+<button class="pswp__button pswp__button--share" style="display:none" title="Share"></button>
+<button class="pswp__button pswp__button--fs" title="Toggle fullscreen"></button>
+<button class="pswp__button pswp__button--zoom" title="Zoom in/out"></button>
+<!-- Preloader demo http://codepen.io/dimsemenov/pen/yyBWoR -->
+<!-- element will get class pswp__preloader--active when preloader is running -->
+<div class="pswp__preloader">
+<div class="pswp__preloader__icn">
+<div class="pswp__preloader__cut">
+<div class="pswp__preloader__donut"></div>
+</div>
+</div>
+</div>
+</div>
+<div class="pswp__share-modal pswp__share-modal--hidden pswp__single-tap">
+<div class="pswp__share-tooltip"></div>
+</div>
+<button class="pswp__button pswp__button--arrow--left" title="Previous (arrow left)">
+</button>
+<button class="pswp__button pswp__button--arrow--right" title="Next (arrow right)">
+</button>
+<div class="pswp__caption">
+<div class="pswp__caption__center"></div>
+</div>
+</div>
+</div>
+</div>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.css" rel="stylesheet"/>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/default-skin/default-skin.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.js"></script>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe-ui-default.min.js"></script>
+<script>
+    function viewer_init() {
+        let pswpElement = document.querySelectorAll('.pswp')[0];
+        let $imgArr = document.querySelectorAll(('.article-entry img:not(.reward-img)'))
+
+        $imgArr.forEach(($em, i) => {
+            $em.onclick = () => {
+                // slider展开状态
+                // todo: 这样不好，后面改成状态
+                if (document.querySelector('.left-col.show')) return
+                let items = []
+                $imgArr.forEach(($em2, i2) => {
+                    let img = $em2.getAttribute('data-idx', i2)
+                    let src = $em2.getAttribute('data-target') || $em2.getAttribute('src')
+                    let title = $em2.getAttribute('alt')
+                    // 获得原图尺寸
+                    const image = new Image()
+                    image.src = src
+                    items.push({
+                        src: src,
+                        w: image.width || $em2.width,
+                        h: image.height || $em2.height,
+                        title: title
+                    })
+                })
+                var gallery = new PhotoSwipe(pswpElement, PhotoSwipeUI_Default, items, {
+                    index: parseInt(i)
+                });
+                gallery.init()
+            }
+        })
+    }
+    viewer_init()
+</script>
+<!-- MathJax -->
+<!-- Katex -->
+<!-- busuanzi  -->
+<script src="/js/busuanzi-2.3.pure.min.js"></script>
+<!-- ClickLove -->
+<!-- ClickBoom1 -->
+<script src="https://cdn.staticfile.org/animejs/3.2.1/anime.min.js"></script>
+<script src="/js/clickBoom1.js"></script>
+<!-- ClickBoom2 -->
+<!-- CodeCopy -->
+<link href="/css/clipboard.css" rel="stylesheet">
+<script src="https://cdn.staticfile.org/clipboard.js/2.0.10/clipboard.min.js"></script>
+<script>
+  function wait(callback, seconds) {
+    var timelag = null;
+    timelag = window.setTimeout(callback, seconds);
+  }
+  !function (e, t, a) {
+    var initCopyCode = function(){
+      var copyHtml = '';
+      copyHtml += '<button class="btn-copy" data-clipboard-snippet="">';
+      copyHtml += '<i class="ri-file-copy-2-line"></i><span>COPY</span>';
+      copyHtml += '</button>';
+      $(".highlight .code pre").before(copyHtml);
+      $(".article pre code").before(copyHtml);
+      var clipboard = new ClipboardJS('.btn-copy', {
+        target: function(trigger) {
+          return trigger.nextElementSibling;
+        }
+      });
+      clipboard.on('success', function(e) {
+        let $btn = $(e.trigger);
+        $btn.addClass('copied');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-checkbox-circle-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPIED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-checkbox-circle-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+      clipboard.on('error', function(e) {
+        e.clearSelection();
+        let $btn = $(e.trigger);
+        $btn.addClass('copy-failed');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-time-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPY FAILED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-time-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+    }
+    initCopyCode();
+  }(window, document);
+</script>
+<!-- CanvasBackground -->
+<script>
+  if (window.mermaid) {
+    mermaid.initialize({ theme: "forest" });
+  }
+</script>
+<style>
+    #music {
+        position: fixed;
+        right: 15px;
+        bottom: 0;
+        z-index: 998;
+    }
+</style>
+</link></div>
+</body>
+</html>

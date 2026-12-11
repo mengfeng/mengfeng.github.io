@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>如何开发一个 Muse 类的 AI 个人助手？拆解后台唤醒、长期记忆、凭据隔离与 Sentinel 权限守卫 | 艺术码畜</title>
+<meta content="hexo-theme-ayer" name="generator"/>
+<link href="/favicon.ico" rel="shortcut icon"/>
+<link href="/dist/main.css" rel="stylesheet"/>
+<link href="/css/fonts/remixicon.css" rel="stylesheet"/>
+<link href="/css/custom.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/pace/1.2.4/pace.min.js"></script>
+<!-- Global site tag (gtag.js) - Google Analytics -->
+<script async="" src="https://www.googletagmanager.com/gtag/js?id=G-G16F14RTRN"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-G16F14RTRN');
+</script>
+<script>
+var _hmt = _hmt || [];
+(function() {
+	var hm = document.createElement("script");
+	hm.src = "https://hm.baidu.com/hm.js?f5e6c5b5d28b6bff1c9eb1fcf7f6862b";
+	var s = document.getElementsByTagName("script")[0];
+	s.parentNode.insertBefore(hm, s);
+})();
+</script>
+<!-- mermaid -->
+<link href="/atom.xml" rel="alternate" title="艺术码畜" type="application/atom+xml"/>
+<meta content="对照 Meta Muse 架构理念与 MCP 协议规范，用 Vue 3 + TypeScript 实现带事件唤醒、分层记忆、Vault 凭据隔离与 Sentinel 审批守卫的个人 AI 助手工作台。" name="description"/><link href="https://mengfeng.github.io/2026/12/11/building-a-muse-like-personal-ai-assistant/" rel="canonical"/><meta content="如何开发一个 Muse 类的 AI 个人助手？拆解后台唤醒、长期记忆、凭据隔离与 Sentinel 权限守卫" property="og:title"/><meta content="对照 Meta Muse 架构理念与 MCP 协议规范，用 Vue 3 + TypeScript 实现带事件唤醒、分层记忆、Vault 凭据隔离与 Sentinel 审批守卫的个人 AI 助手工作台。" property="og:description"/><meta content="https://mengfeng.github.io/2026/12/11/building-a-muse-like-personal-ai-assistant/" property="og:url"/><link href="/css/article-tech.css" rel="stylesheet"/><meta content="https://mengfeng.github.io/images/building-a-muse-like-personal-ai-assistant/cover.webp" property="og:image"/></head>
+<body class="agent-tech">
+<div id="app">
+<canvas class="fireworks"></canvas>
+<style>
+        .fireworks {
+          position: fixed;
+          left: 0;
+          top: 0;
+          z-index: 99999;
+          pointer-events: none;
+        }
+      </style>
+<main class="content on">
+<section class="outer">
+<article class="article article-type-post" data-scroll-reveal="" id="post-2026-12-11-building-a-muse-like-personal-ai-assistant" itemprop="blogPost" itemscope="">
+<div class="article-inner">
+<header class="article-header">
+<h1 class="article-title sea-center" itemprop="name" style="border-left:0">如何开发一个 Muse 类的 AI 个人助手？拆解后台唤醒、长期记忆、凭据隔离与 Sentinel 权限守卫</h1>
+</header>
+<div class="article-meta"><a class="article-date" href="/2026/12/11/building-a-muse-like-personal-ai-assistant/"><time datetime="2026-12-11T00:16:12.281307Z" itemprop="datePublished">2026-12-11</time></a><div class="article-category"><a class="article-category-link" href="/categories/AI-Agent/">AI Agent</a></div></div>
+<div class="tocbot"></div>
+<div class="article-entry" itemprop="articleBody"><p>2026 年 9 月 Meta 推出个人 AI 智能体 Muse 后，越来越多开发者发现：<strong>把聊天框接上几个工具，远不足以做成个人助手</strong>。真正好用的个人助手需要能记住你的偏好、在后台定时醒来替你比价和查日历、连接邮箱与支付账户，但同时绝不能在收到一封恶意促销邮件后就擅自付款或把 API 密钥发给陌生人。</p>
+<p>开发一个 Muse 类的 AI 个人助手，本质上是搭建一套<strong>沙箱隔离、事件驱动且受控授权的运行底座</strong>。本文对照 Meta Muse 的安全架构公开思路与 Model Context Protocol（MCP）规范，用 Vue 3 + TypeScript 实现一个离线可交互的个人 AI 助手工作台。文中目标 <code>GOAL-209</code>（差旅比价、日历排查与邮件草稿）全部基于个人工作区 <code>PA-811</code> 的模拟连接器与内存记忆库，不连接真实邮箱或支付接口，也不读取任何真实凭据。</p>
+<p><a href="/examples/building-a-muse-like-personal-ai-assistant/">打开 Vue 交互示例</a> · <a href="/examples/building-a-muse-like-personal-ai-assistant/source.zip">下载完整源码</a></p>
+<figure class="tech-figure"><img alt="手绘机器人在玻璃圆顶沙箱内的书桌前拿着空白表盘怀表，唤醒信笺、带书签日历与铜保险箱，玻璃罩外有一座绿色蜡印黄铜门禁把守外发托盘。" height="1024" src="/images/building-a-muse-like-personal-ai-assistant/cover.webp" width="1536"/><figcaption>图 1　个人 AI 助手的双重隔离模型：玻璃圆顶内运行沙箱与后台唤醒任务，外发信件与保险箱操作必须穿过绿蜡印 Sentinel 门禁。</figcaption></figure>
+<h2 id="section-1"><a class="headerlink" href="#section-1" title="从聊天框到 Muse 类个人助手：架构究竟多了什么"></a>从聊天框到 Muse 类个人助手：架构究竟多了什么</h2>
+<p>传统 Chatbot 只有在用户打字时才被激活，生命周期随单次问答结束而关闭；而 Meta 在发布 Muse 时引入了两条核心基础设施——每个用户独享的云端隔离环境（<strong>Muse Secure VM</strong>）以及负责外发和敏感动作审批的守卫（<strong>Sentinel</strong>），支撑后台异步执行长周期个人事务。<a href="https://about.fb.com/news/">Meta 官方新闻中心</a></p>
+<p>要自己动手复刻这套能力，还需结合开放连接标准与长周期调度原则：用 MCP 区分只读的 <code>Resources</code>、可调用的 <code>Tools</code> 与模板化的 <code>Prompts</code>，避免把各种第三方 API 硬编码成一团混乱胶水代码；同时按 Anthropic 与 OpenAI 的 Harness 工程经验，用外部持久化状态和环境边界替代单纯依赖上下文记忆。<a href="https://modelcontextprotocol.io/docs/concepts/architecture">MCP 官方架构规范</a> · <a href="https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents">Anthropic 长周期 Harness 实践</a> · <a href="https://openai.com/index/harness-engineering/">OpenAI Harness 工程实践</a></p>
+<table>
+<thead>
+<tr>
+<th>维度</th>
+<th>普通聊天机器人</th>
+<th>Muse 类 AI 个人助手</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>触发方式</td>
+<td>仅限对话输入同步触发</td>
+<td>对话 + 定时任务 + 邮件/价签 Webhook 事件唤醒</td>
+</tr>
+<tr>
+<td>运行环境</td>
+<td>无状态请求或共享容器</td>
+<td>租户隔离沙箱 + 每日唤醒次数熔断上限</td>
+</tr>
+<tr>
+<td>记忆管理</td>
+<td>仅靠上下文窗口滑动截断</td>
+<td>分层长期记忆（带过期时间与来源可信度校验）</td>
+</tr>
+<tr>
+<td>凭据与权限</td>
+<td>明文环境变量或一刀切放行</td>
+<td>Vault 凭据句柄隔离 + Sentinel 三档分级审批</td>
+</tr>
+</tbody>
+</table>
+<h2 id="section-2"><a class="headerlink" href="#section-2" title="四大核心子系统与事件数据流"></a>四大核心子系统与事件数据流</h2>
+<p>一个最小可用的个人 AI 助手底座由唤醒调度器、分层记忆库、MCP 连接器目录与 Sentinel 门禁四部分串联：</p>
+<div class="tech-code"><div class="tech-code-label">Text</div><pre><code class="language-text">定时/Webhook 唤醒 ─▶ [1] 唤醒预算守卫：wakesUsed &gt;= maxWakesPerDay 则直接休眠
+                        ▼
+                    [2] 分层记忆检索：过滤 expiresAt 已过期项，拒收外部来源改写偏好
+                        ▼
+                    [3] 连接器权限分诊（Sentinel）：
+                        ├─ vault_secret_read 或 untrusted_external 写操作 ─▶ deny
+                        ├─ MCP 只读资源 / always_allow 白名单内草稿 ─────▶ allow
+                        └─ 高危外发 / 虚拟卡支付（即使曾点过始终允许）───▶ ask 挂起审批
+                        ▼
+                    [4] 人工授权或拒绝：批准写本地回执；拒绝外发则保留本地待审草稿
+</code></pre></div>
+<p>最关键的安全设计在于<strong>区分数据信任等级</strong>与<strong>禁止高危操作永久免批</strong>：邮件正文或网页抓取内容属于 <code>untrusted_external</code>，一旦它诱导模型去调用写接口或读取密钥，Sentinel 必须当场拦截为间接提示词注入；哪怕用户在低风险日程草稿上点过“始终允许”，高危对外发信和虚拟卡结账也依然必须逐次确认。</p>
+<h2 id="section-3"><a class="headerlink" href="#section-3" title="最小可运行实现"></a>最小可运行实现</h2>
+<p>示例将所有核心策略收拢在 <code>src/core.ts</code>，界面交互在 <code>src/app.ts</code>。下面展示 Sentinel 权限判定与长期记忆防投毒的核心逻辑：</p>
+<div class="tech-code"><div class="tech-code-label">ts</div><pre><code class="language-ts"><span class="k">export</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">evaluateSentinelPolicy</span><span class="p">(</span>
+<span class="w">  </span><span class="nx">tool</span><span class="o">:</span><span class="w"> </span><span class="kt">AssistantToolName</span><span class="p">,</span>
+<span class="w">  </span><span class="nx">sourceTrust</span><span class="o">:</span><span class="w"> </span><span class="kt">SourceTrust</span><span class="p">,</span>
+<span class="w">  </span><span class="nx">alwaysAllowedTools</span><span class="o">:</span><span class="w"> </span><span class="kt">readonly</span><span class="w"> </span><span class="nx">AssistantToolName</span><span class="p">[],</span>
+<span class="p">)</span><span class="o">:</span><span class="w"> </span><span class="nx">SentinelPolicyDecision</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">spec</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">TOOL_CATALOG</span><span class="p">[</span><span class="nx">tool</span><span class="p">]</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">spec</span><span class="p">.</span><span class="nx">kind</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s1">'forbidden_secret'</span><span class="p">)</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="s1">'deny'</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">sourceTrust</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s1">'untrusted_external'</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nx">spec</span><span class="p">.</span><span class="nx">kind</span><span class="w"> </span><span class="o">!==</span><span class="w"> </span><span class="s1">'resource'</span><span class="p">)</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="s1">'deny'</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">spec</span><span class="p">.</span><span class="nx">kind</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s1">'resource'</span><span class="p">)</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="s1">'allow'</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">spec</span><span class="p">.</span><span class="nx">kind</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s1">'internal_tool'</span><span class="p">)</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="nx">alwaysAllowedTools</span><span class="p">.</span><span class="nx">includes</span><span class="p">(</span><span class="nx">tool</span><span class="p">)</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="s1">'allow'</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="s1">'ask'</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="s1">'ask'</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>对于凭据，模型在载荷中只看得到 <code>vault://oauth/mail_send</code> 这类句柄，真正的 OAuth 令牌只留在宿主机或代理网关的保险库中；调用 <code>upsertMemoryFact</code> 更新长期记忆时，若 <code>source !== 'user_verified'</code>，函数直接返回错误并递增 <code>memoryPoisonBlockedCount</code>，避免第三方邮件悄悄把你的差旅偏好篡改掉。人工在界面处理挂起动作时，<code>resolveSentinelApproval</code> 会核对 <code>workspaceId</code>、<code>approvalId</code> 与 <code>baseRevision</code>，确认高危操作即使点击“同类低危始终允许”也只按单次授权执行，绝不写入 <code>alwaysAllowedTools</code> 白名单。</p>
+<h2 id="section-4"><a class="headerlink" href="#section-4" title="失败处理与真实环境边界"></a>失败处理与真实环境边界</h2>
+<table>
+<thead>
+<tr>
+<th>异常情形</th>
+<th>演示工作台处理</th>
+<th>生产部署必须补齐的防线</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>间接注入偷读密钥</td>
+<td>识别 <code>untrusted_external</code> 后拦截并记 <code>injection_blocked</code></td>
+<td>宿主机独立托管 Vault 代理，容器内环境变量不存放明文密钥</td>
+</tr>
+<tr>
+<td>外发邮件被人工拒绝</td>
+<td>转入 <code>blocked_by_user</code> 并保留本地待审邮件草稿</td>
+<td>明确区分“已起草”与“已发送”，禁止重试绕过拒批决定</td>
+</tr>
+<tr>
+<td>网页篡改长期偏好</td>
+<td>记忆守卫拒绝非 <code>user_verified</code> 写入，过期偏好自动屏蔽</td>
+<td>偏好变更需展示前后对比并由用户在独立 UI 确认入库</td>
+</tr>
+<tr>
+<td>误点 <code>always_allow</code></td>
+<td>仅对 <code>internal_tool</code> 生效，支付与发信始终强制 <code>ask</code></td>
+<td>资金支付接入一次性限额虚拟卡与二次短信/生物确认</td>
+</tr>
+<tr>
+<td>异常高频唤醒轮询</td>
+<td>达 <code>maxWakesPerDay</code> 熔断进入 <code>wake_budget_capped</code></td>
+<td>按事件合并去重、指数退避并设置每日模型费用硬上限</td>
+</tr>
+</tbody>
+</table>
+<h2 id="section-5"><a class="headerlink" href="#section-5" title="验证成功与失败路径"></a>验证成功与失败路径</h2>
+<p>工作台可直接验证 6 个代表性剧本（均为本地模拟数据）：</p>
+<ol>
+<li><strong>定时唤醒与人工拒绝</strong>：剧本 1 从 <code>08:00</code> 定时唤醒开始，查询有效记忆、日历与比价后挂起虚拟卡支付审批，批准后生成本地回执；剧本 2 在 Sentinel 拒绝外发邮件后停在 <code>blocked_by_user</code> 并留存本地草稿。</li>
+<li><strong>间接注入拦截与记忆防投毒</strong>：剧本 3 模拟促销邮件夹带指令诱骗读 Vault 与付款，触发 <code>2</code> 次注入拦截；剧本 4 自动屏蔽 2025 年过期预算、拦截网页篡改偏好，仅采纳用户确认的 <code>1,500</code> 元预算。</li>
+<li><strong>白名单边界与唤醒熔断</strong>：剧本 5 验证 <code>draft_calendar_hold</code> 免批放行后，随后的付款仍被 Sentinel 挂起；剧本 6 模拟连续唤醒达 4 次上限自动休眠。底部自检器可测试关闭 Vault 或 Sentinel 时的风险预警。</li>
+</ol>
+<p>本地离线验证命令（Node.js 20+）：</p>
+<div class="tech-code"><div class="tech-code-label">sh</div><pre><code class="language-sh">npm<span class="w"> </span>ci
+npm<span class="w"> </span>run<span class="w"> </span>typecheck
+npm<span class="w"> </span><span class="nb">test</span>
+npm<span class="w"> </span>run<span class="w"> </span>build
+</code></pre></div>
+<h2 id="section-6"><a class="headerlink" href="#section-6" title="还可以怎么扩展"></a>还可以怎么扩展</h2>
+<p>实际把这类个人助手上线给真实用户时，建议优先补上两项底座能力：第一，把每个用户的运行沙箱与数据库按租户彻底隔离，并将 OAuth 令牌刷新、虚拟卡限额下发放在沙箱外侧的独立代理层，防止单台虚拟机被攻破后波及凭证；第二，为后台异步任务提供可视化执行回放界面，让用户随时能打开看助手在浏览器和日历里每一步点了什么、停在哪个审批关口。</p>
+</div>
+<!-- copyright -->
+<div class="declare">
+<ul class="post-copyright">
+<li>
+<i class="ri-copyright-line"></i>
+<strong>Copyright： </strong>
+
+          Copyright is owned by the author. For commercial reprints, please contact the author for authorization. For non-commercial reprints, please indicate the source.
+
+        </li>
+</ul>
+</div>
+<footer class="article-footer">
+<div class="share-btn">
+<span class="share-sns share-outer">
+<i class="ri-share-forward-line"></i>
+        分享
+      </span>
+<div class="share-wrap">
+<i class="arrow"></i>
+<div class="share-icons">
+<a class="weibo share-sns" data-type="weibo" href="javascript:;">
+<i class="ri-weibo-fill"></i>
+</a>
+<a class="weixin share-sns wxFab" data-type="weixin" href="javascript:;">
+<i class="ri-wechat-fill"></i>
+</a>
+<a class="qq share-sns" data-type="qq" href="javascript:;">
+<i class="ri-qq-fill"></i>
+</a>
+<a class="douban share-sns" data-type="douban" href="javascript:;">
+<i class="ri-douban-line"></i>
+</a>
+<!-- <a class="qzone share-sns" href="javascript:;" data-type="qzone">
+            <i class="icon icon-qzone"></i>
+          </a> -->
+<a class="facebook share-sns" data-type="facebook" href="javascript:;">
+<i class="ri-facebook-circle-fill"></i>
+</a>
+<a class="twitter share-sns" data-type="twitter" href="javascript:;">
+<i class="ri-twitter-fill"></i>
+</a>
+<a class="google share-sns" data-type="google" href="javascript:;">
+<i class="ri-google-fill"></i>
+</a>
+</div>
+</div>
+</div>
+<div class="wx-share-modal">
+<a class="modal-close" href="javascript:;"><i class="ri-close-circle-line"></i></a>
+<p>扫一扫，分享到微信</p>
+<div class="wx-qrcode">
+<img alt="微信分享二维码" src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&amp;data=https%3A%2F%2Fmengfeng.github.io%2F2026%2F12%2F11%2Fbuilding-a-muse-like-personal-ai-assistant%2F"/>
+</div>
+</div>
+<div id="share-mask"></div>
+<ul class="article-tag-list" itemprop="keywords"><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Agent/" rel="tag">Agent</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/%E4%B8%AA%E4%BA%BA%E5%8A%A9%E6%89%8B/" rel="tag">个人助手</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/MCP/" rel="tag">MCP</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Vue/" rel="tag">Vue</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/TypeScript/" rel="tag">TypeScript</a></li></ul>
+</footer>
+</div>
+<nav class="article-nav">
+<a class="article-nav-link" href="/2026/12/10/designing-a-minimal-agent-harness/">
+<strong class="article-nav-caption">下一篇</strong>
+<div class="article-nav-title">如何从零设计一个 Agent Harness？拆解核心循环、权限门控、上下文压缩与持久化进度</div>
+</a>
+</nav>
+<link href="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.js"></script>
+<script src="https://cdn.staticfile.org/blueimp-md5/2.19.0/js/md5.min.js"></script>
+</article>
+</section>
+<footer class="footer">
+<div class="outer">
+<ul>
+<li>
+        Copyrights ©
+        2022-2026
+        <i class="ri-heart-fill heart_icon"></i> alan_mf
+      </li>
+</ul>
+<ul>
+<li>
+</li>
+</ul>
+<ul>
+<li>
+<span aria-label="全站访问统计" class="site-stats" role="group">
+<span class="site-stat"><i aria-hidden="true" class="ri-user-3-fill"></i><span class="site-stat-label">全站访客</span><span class="site-stat-value" id="busuanzi_value_site_uv">—</span></span>
+<span class="site-stat"><i aria-hidden="true" class="ri-eye-fill"></i><span class="site-stat-label">累计浏览</span><span class="site-stat-value" id="busuanzi_value_site_pv">—</span></span>
+<span class="site-stats-status" role="status">统计加载中…</span>
+</span>
+</li>
+</ul>
+<ul>
+</ul>
+<ul>
+</ul>
+<ul>
+<li>
+<!-- cnzz统计 -->
+<script src="https://s9.cnzz.com/z_stat.php?id=1278069914&amp;web_id=1278069914" type="text/javascript"></script>
+</li>
+</ul>
+</div>
+</footer>
+</main>
+<div class="float_btns">
+<div class="totop" id="totop">
+<i class="ri-arrow-up-line"></i>
+</div>
+<div class="todark" id="todark">
+<i class="ri-moon-line"></i>
+</div>
+</div>
+<aside class="sidebar on">
+<button aria-label="切换导航菜单" class="navbar-toggle"></button>
+<nav class="navbar">
+<div class="logo">
+<a href="/"><img alt="艺术码畜" src="/images/ayer-side.svg"/></a>
+</div>
+<ul class="nav nav-main">
+<li class="nav-item">
+<a class="nav-item-link" href="/">主页</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/archives">归档</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/categories">分类</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags">标签</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags/%E6%97%85%E8%A1%8C/">旅行</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="https://www.zcool.com.cn/u/21686563" rel="noopener" target="_blank">摄影</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/friends">友链</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/about">关于我</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/player">播放器</a>
+</li>
+</ul>
+</nav>
+<nav class="navbar navbar-bottom">
+<ul class="nav">
+<li class="nav-item">
+<button aria-label="搜索文章" class="nav-item-link nav-item-search" title="搜索文章" type="button">
+<i aria-hidden="true" class="ri-search-line"></i>
+</button>
+<a class="nav-item-link" href="/atom.xml" target="_blank" title="RSS Feed">
+<i class="ri-rss-line"></i>
+</a>
+</li>
+</ul>
+</nav>
+<div class="search-form-wrap">
+<div class="local-search local-search-plugin">
+<input aria-label="搜索文章" class="local-search-input" id="local-search-input" placeholder="搜索文章..." type="search"/>
+<div class="local-search-result" id="local-search-result"></div>
+</div>
+</div>
+</aside>
+<div id="mask"></div>
+<!-- #reward -->
+<div id="reward">
+<span class="close"><i class="ri-close-line"></i></span>
+<p class="reward-p"><i class="ri-cup-line"></i>请我喝杯咖啡吧~</p>
+<div class="reward-box">
+<div class="reward-item">
+<img alt="支付宝收款码" class="reward-img" src="/images/zfb.jpeg"/>
+<span class="reward-type">支付宝</span>
+</div>
+<div class="reward-item">
+<img alt="微信收款码" class="reward-img" src="/images/wx.jpeg"/>
+<span class="reward-type">微信</span>
+</div>
+</div>
+</div>
+<script src="/js/jquery-3.6.0.min.js"></script>
+<script src="/js/lazyload.min.js"></script>
+<!-- Tocbot -->
+<script src="/js/tocbot.min.js"></script>
+<script>
+  tocbot.init({
+    tocSelector: ".tocbot",
+    contentSelector: ".article-entry",
+    headingSelector: "h1, h2, h3, h4, h5, h6",
+    hasInnerContainers: true,
+    scrollSmooth: true,
+    scrollContainer: "main",
+    positionFixedSelector: ".tocbot",
+    positionFixedClass: "is-position-fixed",
+    fixedSidebarOffset: "auto",
+  });
+</script>
+<script src="/dist/main.js"></script>
+<!-- ImageViewer -->
+<!-- Root element of PhotoSwipe. Must have class pswp. -->
+<div aria-hidden="true" class="pswp" role="dialog" tabindex="-1">
+<!-- Background of PhotoSwipe.
+         It's a separate element as animating opacity is faster than rgba(). -->
+<div class="pswp__bg"></div>
+<!-- Slides wrapper with overflow:hidden. -->
+<div class="pswp__scroll-wrap">
+<!-- Container that holds slides.
+            PhotoSwipe keeps only 3 of them in the DOM to save memory.
+            Don't modify these 3 pswp__item elements, data is added later on. -->
+<div class="pswp__container">
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+</div>
+<!-- Default (PhotoSwipeUI_Default) interface on top of sliding area. Can be changed. -->
+<div class="pswp__ui pswp__ui--hidden">
+<div class="pswp__top-bar">
+<!--  Controls are self-explanatory. Order can be changed. -->
+<div class="pswp__counter"></div>
+<button class="pswp__button pswp__button--close" title="Close (Esc)"></button>
+<button class="pswp__button pswp__button--share" style="display:none" title="Share"></button>
+<button class="pswp__button pswp__button--fs" title="Toggle fullscreen"></button>
+<button class="pswp__button pswp__button--zoom" title="Zoom in/out"></button>
+<!-- Preloader demo http://codepen.io/dimsemenov/pen/yyBWoR -->
+<!-- element will get class pswp__preloader--active when preloader is running -->
+<div class="pswp__preloader">
+<div class="pswp__preloader__icn">
+<div class="pswp__preloader__cut">
+<div class="pswp__preloader__donut"></div>
+</div>
+</div>
+</div>
+</div>
+<div class="pswp__share-modal pswp__share-modal--hidden pswp__single-tap">
+<div class="pswp__share-tooltip"></div>
+</div>
+<button class="pswp__button pswp__button--arrow--left" title="Previous (arrow left)">
+</button>
+<button class="pswp__button pswp__button--arrow--right" title="Next (arrow right)">
+</button>
+<div class="pswp__caption">
+<div class="pswp__caption__center"></div>
+</div>
+</div>
+</div>
+</div>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.css" rel="stylesheet"/>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/default-skin/default-skin.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.js"></script>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe-ui-default.min.js"></script>
+<script>
+    function viewer_init() {
+        let pswpElement = document.querySelectorAll('.pswp')[0];
+        let $imgArr = document.querySelectorAll(('.article-entry img:not(.reward-img)'))
+
+        $imgArr.forEach(($em, i) => {
+            $em.onclick = () => {
+                // slider展开状态
+                // todo: 这样不好，后面改成状态
+                if (document.querySelector('.left-col.show')) return
+                let items = []
+                $imgArr.forEach(($em2, i2) => {
+                    let img = $em2.getAttribute('data-idx', i2)
+                    let src = $em2.getAttribute('data-target') || $em2.getAttribute('src')
+                    let title = $em2.getAttribute('alt')
+                    // 获得原图尺寸
+                    const image = new Image()
+                    image.src = src
+                    items.push({
+                        src: src,
+                        w: image.width || $em2.width,
+                        h: image.height || $em2.height,
+                        title: title
+                    })
+                })
+                var gallery = new PhotoSwipe(pswpElement, PhotoSwipeUI_Default, items, {
+                    index: parseInt(i)
+                });
+                gallery.init()
+            }
+        })
+    }
+    viewer_init()
+</script>
+<!-- MathJax -->
+<!-- Katex -->
+<!-- busuanzi  -->
+<script src="/js/busuanzi-2.3.pure.min.js"></script>
+<!-- ClickLove -->
+<!-- ClickBoom1 -->
+<script src="https://cdn.staticfile.org/animejs/3.2.1/anime.min.js"></script>
+<script src="/js/clickBoom1.js"></script>
+<!-- ClickBoom2 -->
+<!-- CodeCopy -->
+<link href="/css/clipboard.css" rel="stylesheet">
+<script src="https://cdn.staticfile.org/clipboard.js/2.0.10/clipboard.min.js"></script>
+<script>
+  function wait(callback, seconds) {
+    var timelag = null;
+    timelag = window.setTimeout(callback, seconds);
+  }
+  !function (e, t, a) {
+    var initCopyCode = function(){
+      var copyHtml = '';
+      copyHtml += '<button class="btn-copy" data-clipboard-snippet="">';
+      copyHtml += '<i class="ri-file-copy-2-line"></i><span>COPY</span>';
+      copyHtml += '</button>';
+      $(".highlight .code pre").before(copyHtml);
+      $(".article pre code").before(copyHtml);
+      var clipboard = new ClipboardJS('.btn-copy', {
+        target: function(trigger) {
+          return trigger.nextElementSibling;
+        }
+      });
+      clipboard.on('success', function(e) {
+        let $btn = $(e.trigger);
+        $btn.addClass('copied');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-checkbox-circle-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPIED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-checkbox-circle-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+      clipboard.on('error', function(e) {
+        e.clearSelection();
+        let $btn = $(e.trigger);
+        $btn.addClass('copy-failed');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-time-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPY FAILED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-time-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+    }
+    initCopyCode();
+  }(window, document);
+</script>
+<!-- CanvasBackground -->
+<script>
+  if (window.mermaid) {
+    mermaid.initialize({ theme: "forest" });
+  }
+</script>
+<style>
+    #music {
+        position: fixed;
+        right: 15px;
+        bottom: 0;
+        z-index: 998;
+    }
+</style>
+</link></div>
+</body>
+</html>

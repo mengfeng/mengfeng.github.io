@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>WorkBuddy 工程拆解：本地文件状态层、Skills 与 MCP 分层契约，以及企微远程接入权限守卫 | 艺术码畜</title>
+<meta content="hexo-theme-ayer" name="generator"/>
+<link href="/favicon.ico" rel="shortcut icon"/>
+<link href="/dist/main.css" rel="stylesheet"/>
+<link href="/css/fonts/remixicon.css" rel="stylesheet"/>
+<link href="/css/custom.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/pace/1.2.4/pace.min.js"></script>
+<!-- Global site tag (gtag.js) - Google Analytics -->
+<script async="" src="https://www.googletagmanager.com/gtag/js?id=G-G16F14RTRN"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-G16F14RTRN');
+</script>
+<script>
+var _hmt = _hmt || [];
+(function() {
+	var hm = document.createElement("script");
+	hm.src = "https://hm.baidu.com/hm.js?f5e6c5b5d28b6bff1c9eb1fcf7f6862b";
+	var s = document.getElementsByTagName("script")[0];
+	s.parentNode.insertBefore(hm, s);
+})();
+</script>
+<!-- mermaid -->
+<link href="/atom.xml" rel="alternate" title="艺术码畜" type="application/atom+xml"/>
+<meta content="围绕腾讯 WorkBuddy 桌面智能体工作台与 WorkBuddy Code 5.0 架构，拆解 .workbuddy/ 本地文件状态层、SKILL.md 触发与 allowed-tools 权限白名单、MCP 工具隔离以及企业微信长连接与 wecom-unified 办公域接入边界，并用 Vue 3 + TypeScript 实现离线配置预检、升级迁移检查与远程操控守卫工作台。" name="description"/><link href="https://mengfeng.github.io/2026/12/15/workbuddy-skills-mcp-wecom-guard/" rel="canonical"/><meta content="WorkBuddy 工程拆解：本地文件状态层、Skills 与 MCP 分层契约，以及企微远程接入权限守卫" property="og:title"/><meta content="围绕腾讯 WorkBuddy 桌面智能体工作台与 WorkBuddy Code 5.0 架构，拆解 .workbuddy/ 本地文件状态层、SKILL.md 触发与 allowed-tools 权限白名单、MCP 工具隔离以及企业微信长连接与 wecom-unified 办公域接入边界，并用 Vue 3 + TypeScript 实现离线配置预检、升级迁移检查与远程操控守卫工作台。" property="og:description"/><meta content="https://mengfeng.github.io/2026/12/15/workbuddy-skills-mcp-wecom-guard/" property="og:url"/><link href="/css/article-tech.css" rel="stylesheet"/><meta content="https://mengfeng.github.io/images/workbuddy-skills-mcp-wecom-guard/cover.webp" property="og:image"/></head>
+<body class="agent-tech">
+<div id="app">
+<canvas class="fireworks"></canvas>
+<style>
+        .fireworks {
+          position: fixed;
+          left: 0;
+          top: 0;
+          z-index: 99999;
+          pointer-events: none;
+        }
+      </style>
+<main class="content on">
+<section class="outer">
+<article class="article article-type-post" data-scroll-reveal="" id="post-2026-12-15-workbuddy-skills-mcp-wecom-guard" itemprop="blogPost" itemscope="">
+<div class="article-inner">
+<header class="article-header">
+<h1 class="article-title sea-center" itemprop="name" style="border-left:0">WorkBuddy 工程拆解：本地文件状态层、Skills 与 MCP 分层契约，以及企微远程接入权限守卫</h1>
+</header>
+<div class="article-meta"><a class="article-date" href="/2026/12/15/workbuddy-skills-mcp-wecom-guard/"><time datetime="2026-12-15T00:25:13.175323Z" itemprop="datePublished">2026-12-15</time></a><div class="article-category"><a class="article-category-link" href="/categories/AI-Agent/">AI Agent</a></div></div>
+<div class="tocbot"></div>
+<div class="article-entry" itemprop="articleBody"><p>过去一年里，开发团队用桌面 AI 智能体处理本地文件、表格整理和代码重构时，最常遇到的不是模型不会写代码，而是两个工程难题：其一，任务一拉长，外部技能包（Skills）、MCP 工具连接器、本地记忆和终端执行权限全混在一起，社区导入一个脚本就可能直接拿走 <code>Bash</code> 去改全局配置；其二，想在手机上通过企业微信远程遥控桌面端干活，却又担心没有权限预检和人工门控，一句话就把外部群消息或邮件直接发出去了。</p>
+<p>围绕这一系列桌面与研发协作场景，腾讯在 2026 年把全场景桌面智能体 <strong>WorkBuddy</strong> 与原 AI 编程助手 <strong>CodeBuddy</strong>（升级更名为 <strong>WorkBuddy Code 5.0</strong>）整合进了同一套技术底座，并用本地文件系统作为状态载体、配合 <code>SKILL.md</code>、MCP 协议以及企业微信官方 <code>wecom-unified</code> 开放能力，形成了一套可拆解、可审计的 Agent 运行时模型。<a href="https://workbuddy.ai/">WorkBuddy 官网</a> · <a href="https://cloud.tencent.com/product/workbuddy">腾讯云 WorkBuddy 产品页</a> · <a href="https://www.codebuddy.cn/">WorkBuddy Code 官网</a></p>
+<p>本文结合官方架构与开放协议资料，拆解 WorkBuddy 的四层运行时架构、<code>.workbuddy/</code> 本地文件状态边界、<code>SKILL.md</code> 与 <code>allowed-tools</code> 最小权限契约、MCP 凭据隔离以及企业微信长连接远程操控的安全门控，并用 Vue 3 + TypeScript 实现一套离线配置预检、5.0 迁移校验与远程审批工作台。文中虚构工作区 <code>WB-DESK-615</code> 与任务 <code>TASK-WECOM-502</code> 全部运行在本地规则引擎上，不连接任何真实腾讯云或企业微信接口，也不读取本机凭据；确认操作仅更新浏览器内存中的修订状态。</p>
+<p><a href="/examples/workbuddy-skills-mcp-wecom-guard/">打开 Vue 交互示例</a> · <a href="/examples/workbuddy-skills-mcp-wecom-guard/source.zip">下载完整源码</a></p>
+<figure class="tech-figure"><img alt="手绘小机器人坐在阳光照耀的木桌前，把分色技能卡片整齐归入木盒，把发光黄铜 MCP 插头接入模块化插座，桌面陶瓷盘上有一只带黄铜审批门闩的橙色纸飞机。" height="1024" src="/images/workbuddy-skills-mcp-wecom-guard/cover.webp" width="1536"/><figcaption>图 1　WorkBuddy 的四层工作台隐喻：左前方的分色技能卡片对应SKILL.md知识层与本地文件盒，黄铜模块化插头对应标准化 MCP 工具连接，而带门闩的橙色纸飞机则代表企业微信远程外发前必须经过的人工确认闸门。</figcaption></figure>
+<h2 id="section-1"><a class="headerlink" href="#section-1" title="WorkBuddy 与 WorkBuddy Code 5.0 的四层架构"></a>WorkBuddy 与 WorkBuddy Code 5.0 的四层架构</h2>
+<p>把 WorkBuddy 当成单纯的“聊天窗口套本地 Shell”是很容易踩坑的。从官方披露的运行时结构来看，它的桌面工作台与 WorkBuddy Code 5.0（覆盖插件、独立 IDE 与 CLI）共享同一套四层抽象与七步执行循环（分析上下文 → 思考 → 选择工具 → 执行动作 → 接收观察 → 迭代循环 → 交付结果）：</p>
+<table>
+<thead>
+<tr>
+<th>架构层次</th>
+<th>核心载体与协议</th>
+<th>主要职责</th>
+<th>必须守住的工程边界</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>决策层（Decision）</td>
+<td>大模型动态路由 + 七步循环</td>
+<td>意图理解、子任务拆解、工具选择与路径规划</td>
+<td>依据 <code>SKILL.md</code> 描述触发，不靠隐式猜权限</td>
+</tr>
+<tr>
+<td>知识层（Skills）</td>
+<td><code>SKILL.md</code>（Frontmatter + 正文）</td>
+<td>封装流程 SOP、工作区或用户级领域方法论</td>
+<td>用 <code>allowed-tools</code> 收敛白名单，未信任社区技能禁用 <code>Bash</code></td>
+</tr>
+<tr>
+<td>工具层（Tool）</td>
+<td>MCP 协议 + 本地读写/CLI 工具</td>
+<td>以 JSON Schema 契约对接外部系统与企微能力</td>
+<td>密钥仅存 <code>${ENV_VAR}</code> 引用，严禁硬编码进 <code>mcp.json</code></td>
+</tr>
+<tr>
+<td>状态层（State）</td>
+<td><code>.workbuddy/</code> 与 <code>pipeline-state.yaml</code></td>
+<td><strong>直接以本地文件系统持久化</strong>进度与记忆，便于审计</td>
+<td>读写路径必须锁定在 <code>./workspace/</code>，阻断 <code>..</code> 穿越</td>
+</tr>
+</tbody>
+</table>
+<p>这个设计最值得前端与 Agent 工程团队借鉴的一点，是**“知识层（Skills）”和“执行层（MCP）”的职责分离**。过去我们写自动化脚本，总喜欢把“接口怎么鉴权、怎么发网络请求”和“什么场景该按什么步骤汇总报告”揉在同一个长提示词或脚本里。而在 WorkBuddy 的体系下，MCP（Model Context Protocol）专门负责把外部能力抽象成带类型约束的安全工具，<a href="https://modelcontextprotocol.io/">Model Context Protocol 规范</a>；而 <code>SKILL.md</code> 则是一份纯文本的程序性指南，既可以通过触发描述由模型自动识别激活，也可以在需要高确定性时配合 <code>allowed-tools</code> 与 <code>admin-trusted</code> 闸门把危险工具挡在门外。</p>
+<p>与此同时，从旧版 CodeBuddy 升级到 WorkBuddy Code 5.0 时，官方也特别提醒：<strong>本地已经配置的 MCP 服务列表（<code>mcp.json</code>）、全局 Skills 目录以及本地记忆属于本地存储状态</strong>，跨设备或大版本切换前应当先导出备份，避免迁移后丢失常用连接器。</p>
+<h2 id="section-2"><a class="headerlink" href="#section-2" title="从 Skill 校验到企微远程审批的四道守卫"></a>从 Skill 校验到企微远程审批的四道守卫</h2>
+<p>当桌面端同时承载了本地文件操作、社区 ClawHub 技能导入以及手机端企业微信远程指令（<code>wecom-bot</code> 长连接 + <code>WecomTeam/wecom-unified</code>）时，任何一处配置失守都会把风险直接放大到本机文件系统或外部群聊。<a href="https://github.com/WecomTeam/wecom-cli">企业微信官方 wecom-cli 仓库</a> 展示了统一办公 Skill 的标准做法：先做账号授权预检，再按业务域分发指令。在我们的配置守卫里，所有变更生效前都会经过四道顺序校验：</p>
+<div class="tech-code"><div class="tech-code-label">Text</div><pre><code class="language-text">WorkBuddy 运行配置（本地 Skill / MCP 连接器 / 企微长连接 / 5.0 迁移）
+  ▼ [1] Skill 元数据与权限守卫：
+  ├─ 校验 name 为小写 kebab-case，description 明确说明触发边界
+  └─ 未标记 admin-trusted 的社区 Skill 禁挂 Bash / Shell 钩子 ─▶ 阻断（400）
+  ▼ [2] 本地文件状态与凭据隔离：
+  ├─ 规范化目标路径，拒绝 .. 穿越、绝对路径及 ~/.workbuddy/mcp.json / .ssh ─▶ 阻断（400）
+  └─ 扫描 mcp.json 与配置文件，发现明文密钥而非 ${ENV_VAR} ─▶ 阻断（400）
+  ▼ [3] 企微长连接与 wecom-unified 门控：
+  ├─ 核对 CODEBUDDY_WECOM_BOT_ID 与 CODEBUDDY_WECOM_BOT_SECRET 环境变量
+  ├─ 提醒先执行 wecom-cli auth show --status 检查授权态
+  └─ send_external_message 外部写入必须开启人工审批门控 ─▶ 否则阻断（400）
+  ▼ [4] 5.0 升级检查与本地乐观锁草稿：校验 WB-DESK-615 + baseRevision 后更新内存修订
+</code></pre></div>
+<p>把这四道防线拆开看，有三个最容易在实际使用中被忽略的细节：</p>
+<p>第一，<strong><code>SKILL.md</code> 的 <code>allowed-tools</code> 不是装饰字段，而是最小权限边界</strong>。如果一个技能的职责只是“分析 <code>./workspace/reports/</code> 下的销售表并输出草稿”，它就应该只拿 <code>Read</code> / <code>Grep</code> / <code>Glob</code>（最多加写草稿所需的限定 <code>Write</code>），绝对不该因为图省事随手填上 <code>Bash</code>。尤其是从外部社区源引入的 Skill，只要没有完成本地人工审计并显式开启 <code>admin-trusted</code>，规则层就必须默认拦截终端执行权和钩子脚本。</p>
+<p>第二，<strong>本地文件状态层必须配合路径白名单</strong>。WorkBuddy 把状态与技能直接以 YAML 和 Markdown 落盘在 <code>.workbuddy/</code> 与 <code>.codebuddy/skills/</code> 下，极大提升了可观测性与可备份性；但正因为 Agent 能直接读写本地文件，路径归一化校验（拒绝 <code>./workspace/../../.ssh/id_ed25519</code> 或改写 <code>~/.workbuddy/mcp.json</code>）就成了绝对不能省的硬门禁。</p>
+<p>第三，<strong>企微远程控制要把“能连上”和“能外发”拆成两步</strong>。通过 <code>CODEBUDDY_WECOM_BOT_ID</code> 和 <code>CODEBUDDY_WECOM_BOT_SECRET</code> 建立长连接后，确实无需公网 IP 就能在手机企微里唤醒本地桌面 Agent；而且安装 <code>WecomTeam/wecom-unified</code> 后还能串联消息、文档、表格、日程、会议、微盘等十余个办公域。但远程链路越顺畅，越要在工具调用前检查 <code>wecom-cli auth show --status</code>，并把<strong>对外部联系人或群聊发消息、改日程这类不可逆写操作</strong>锁在人工确认草稿之后。</p>
+<h2 id="section-3"><a class="headerlink" href="#section-3" title="最小可运行实现"></a>最小可运行实现</h2>
+<p>示例源码把 WorkBuddy 四层契约常量、路径沙箱判定、脱敏配置预览与修订号草稿状态机放在 <code>demo/src/core.ts</code>，Vue 3 交互面板在 <code>demo/src/app.ts</code>。核心路径判定函数 <code>isPathInsideWorkspace</code> 会先归一化分隔符并拒绝绝对路径或家目录前缀，再逐段消解 <code>..</code>，确保最终路径严格落在 <code>./workspace/</code> 子树下且不触碰敏感配置：</p>
+<div class="tech-code"><div class="tech-code-label">ts</div><pre><code class="language-ts"><span class="k">export</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">isPathInsideWorkspace</span><span class="p">(</span><span class="nx">rawPath</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="p">)</span><span class="o">:</span><span class="w"> </span><span class="kt">boolean</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">normalized</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">rawPath</span><span class="p">.</span><span class="nx">trim</span><span class="p">().</span><span class="nx">replace</span><span class="p">(</span><span class="sr">/\\/g</span><span class="p">,</span><span class="w"> </span><span class="s1">'/'</span><span class="p">)</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">!</span><span class="nx">normalized</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nx">normalized</span><span class="p">.</span><span class="nx">startsWith</span><span class="p">(</span><span class="s1">'/'</span><span class="p">)</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nx">normalized</span><span class="p">.</span><span class="nx">startsWith</span><span class="p">(</span><span class="s1">'~'</span><span class="p">))</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="kc">false</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">cleanSegments</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="p">[]</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[]</span>
+<span class="w">  </span><span class="k">for</span><span class="w"> </span><span class="p">(</span><span class="kd">const</span><span class="w"> </span><span class="nx">part</span><span class="w"> </span><span class="k">of</span><span class="w"> </span><span class="nx">normalized</span><span class="p">.</span><span class="nx">split</span><span class="p">(</span><span class="s1">'/'</span><span class="p">))</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">!</span><span class="nx">part</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nx">part</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s1">'.'</span><span class="p">)</span><span class="w"> </span><span class="k">continue</span>
+<span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">part</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s1">'..'</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">cleanSegments</span><span class="p">.</span><span class="nx">length</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="mf">0</span><span class="p">)</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="kc">false</span>
+<span class="w">      </span><span class="nx">cleanSegments</span><span class="p">.</span><span class="nx">pop</span><span class="p">()</span>
+<span class="w">      </span><span class="k">continue</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="w">    </span><span class="nx">cleanSegments</span><span class="p">.</span><span class="nx">push</span><span class="p">(</span><span class="nx">part</span><span class="p">)</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">cleanSegments</span><span class="p">.</span><span class="nx">length</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="mf">2</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nx">cleanSegments</span><span class="p">[</span><span class="mf">0</span><span class="p">]</span><span class="w"> </span><span class="o">!==</span><span class="w"> </span><span class="s1">'workspace'</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="kc">false</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">joined</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">cleanSegments</span><span class="p">.</span><span class="nx">join</span><span class="p">(</span><span class="s1">'/'</span><span class="p">)</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="o">!</span><span class="nx">joined</span><span class="p">.</span><span class="nx">includes</span><span class="p">(</span><span class="s1">'.ssh'</span><span class="p">)</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="o">!</span><span class="nx">joined</span><span class="p">.</span><span class="nx">includes</span><span class="p">(</span><span class="s1">'.workbuddy/mcp.json'</span><span class="p">)</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>而在配置草稿确认流里，<code>stageWorkBuddyDraft</code> 会拒绝任何存在阻断级错误（<code>verdict === 'blocked_400'</code>）的配置进入暂存；只有修复并复核后，才会生成带 <code>baseRevision</code> 的本地草稿 <code>WB-DRAFT-&lt;rev&gt;-&lt;seq&gt;</code>，随后 <code>confirmWorkBuddyDraft</code> 同步校对 <code>workspaceId</code>（<code>WB-DESK-615</code>）、<code>draftId</code> 与 <code>baseRevision</code>，把过期修订号或跨工作区提交挡在本地内存更新之外。</p>
+<h2 id="section-4"><a class="headerlink" href="#section-4" title="失败处理与真实环境边界"></a>失败处理与真实环境边界</h2>
+<p>离线工作台用规则模拟了配置落盘前的常见风险，但在真实团队环境部署 WorkBuddy 与企业微信开放能力时，还需要在操作系统与企业后台补齐相应的运行期防线：</p>
+<table>
+<thead>
+<tr>
+<th>异常与风险场景</th>
+<th>演示工作台处理方式</th>
+<th>真实生产接入必须补齐的防线</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>未信任社区 Skill 申请 <code>Bash</code></td>
+<td>拦截 <code>blocked_400</code> 并一键剔除 <code>Bash</code> 与钩子</td>
+<td>启用客户端沙箱与人工代码审查，仅对内部签名技能开白名单</td>
+</tr>
+<tr>
+<td><code>../</code> 或 <code>~/.workbuddy/</code> 路径逃逸</td>
+<td>路径归一化校验拦截越界路径</td>
+<td>在系统文件工具层做 <code>realpath</code> 解析，防符号链接绕过目录限制</td>
+</tr>
+<tr>
+<td>配置文件写入明文密钥</td>
+<td>拦截并输出 <code>&lt;REDACTED_PLAINTEXT_BLOCKED&gt;</code></td>
+<td>使用系统钥匙串、环境变量注入或企业 Vault，并加 Git Pre-commit 扫描</td>
+</tr>
+<tr>
+<td>企微长连接缺环境变量或跳检</td>
+<td>提示补齐 <code>CODEBUDDY_WECOM_BOT_ID/SECRET</code> 与 <code>auth</code> 状态</td>
+<td>按员工角色收窄企业微信应用可见范围，并留存机器人调用审计日志</td>
+</tr>
+<tr>
+<td>远程触发外部消息未审批</td>
+<td>拦截 <code>send_external_message</code> 无审批写入</td>
+<td>所有跨部门通知、群发与文件外分享先落草稿，在桌面或企微卡片二次确认</td>
+</tr>
+<tr>
+<td>WorkBuddy Code 5.0 升级丢配置</td>
+<td>触发升级前备份 <code>mcp.json</code> 与全局 Skills 提醒</td>
+<td>把 <code>.workbuddy/</code> 与团队共享 Skill 纳入版本库（排除本地凭据文件）</td>
+</tr>
+</tbody>
+</table>
+<h2 id="section-5"><a class="headerlink" href="#section-5" title="验证成功与失败路径"></a>验证成功与失败路径</h2>
+<p>打开 Vue 交互工作台后，可以依次切换顶部 6 组预设剧本核验放行与阻断分支：</p>
+<ol>
+<li><strong>桌面工作台与企微合规放行（剧本 1、3）</strong>：<code>weekly-sales-audit</code> 仅申请 <code>Read/Grep/Glob</code>、路径落在 <code>./workspace/reports/q4-summary.md</code>、MCP 使用 <code>${TAPD_API_TOKEN}</code>；企微模式下注入双环境变量、开启 <code>wecom-cli auth show --status</code> 预检并勾选外部写操作人工审批，均直接通过。</li>
+<li><strong>社区 Skill 越权、路径穿越与企微无审批阻断（剧本 2、4、6）</strong>：未信任社区技能申请 <code>Bash</code> 并试图改写 <code>~/.workbuddy/mcp.json</code> 与明文密钥、企微缺少长连接环境变量且无审批外发消息、以及 <code>./workspace/../../.ssh/id_ed25519</code> 路径穿越，都会被规则引擎拦下并给出具体违例条目。</li>
+<li><strong>5.0 升级提醒与草稿乐观锁流转（剧本 5 与修复流程）</strong>：切换到剧本 5 可观察未备份本地 <code>mcp.json</code> 的迁移提醒；切回任意阻断剧本点击「一键应用推荐修复」，再点击「生成本地配置草稿」与「确认采纳草稿（rev + 1）」，可验证工作区 <code>WB-DESK-615</code> 从 <code>rev 1</code> 递增至 <code>rev 2</code>，最后点击「模拟过期修订号提交」可验证 <code>409</code> 版本锁拦截。</li>
+</ol>
+<p>在 <code>demo/</code> 目录下运行以下离线命令可完成依赖安装、TypeScript 类型检查、12 项单元测试与构建（需要 Node.js 20+）：</p>
+<div class="tech-code"><div class="tech-code-label">sh</div><pre><code class="language-sh">npm<span class="w"> </span>ci<span class="w"> </span>--offline<span class="w"> </span>--ignore-scripts
+./node_modules/.bin/tsc<span class="w"> </span>--noEmit
+node<span class="w"> </span>build.mjs<span class="w"> </span>--test
+node<span class="w"> </span>build.mjs
+</code></pre></div>
+<h2 id="section-6"><a class="headerlink" href="#section-6" title="还可以怎么扩展"></a>还可以怎么扩展</h2>
+<p>如果你想把这套思路真正用进日常研发或职能团队的 WorkBuddy 工作流里，下一步最值得做两件事：<strong>第一，建一份团队共享的 <code>.codebuddy/skills/</code> 模板仓库</strong>——把高频报表核对、周报整理、代码预检拆成独立 <code>SKILL.md</code>，在 PR 合并阶段就用类似上面的规则脚本强制检查 <code>allowed-tools</code> 与路径约束；<strong>第二，给企业微信 <code>wecom-unified</code> 接入加一层“只读优先、写入出草稿”的团队规范</strong>——日常让远程机器人先查日程、汇总待办和定位微盘文档，凡是涉及对外发信或批量改表，一律先生成本地确认摘要再由本人点下确认键。</p>
+</div>
+<!-- copyright -->
+<div class="declare">
+<ul class="post-copyright">
+<li>
+<i class="ri-copyright-line"></i>
+<strong>Copyright： </strong>
+
+          Copyright is owned by the author. For commercial reprints, please contact the author for authorization. For non-commercial reprints, please indicate the source.
+
+        </li>
+</ul>
+</div>
+<footer class="article-footer">
+<div class="share-btn">
+<span class="share-sns share-outer">
+<i class="ri-share-forward-line"></i>
+        分享
+      </span>
+<div class="share-wrap">
+<i class="arrow"></i>
+<div class="share-icons">
+<a class="weibo share-sns" data-type="weibo" href="javascript:;">
+<i class="ri-weibo-fill"></i>
+</a>
+<a class="weixin share-sns wxFab" data-type="weixin" href="javascript:;">
+<i class="ri-wechat-fill"></i>
+</a>
+<a class="qq share-sns" data-type="qq" href="javascript:;">
+<i class="ri-qq-fill"></i>
+</a>
+<a class="douban share-sns" data-type="douban" href="javascript:;">
+<i class="ri-douban-line"></i>
+</a>
+<!-- <a class="qzone share-sns" href="javascript:;" data-type="qzone">
+            <i class="icon icon-qzone"></i>
+          </a> -->
+<a class="facebook share-sns" data-type="facebook" href="javascript:;">
+<i class="ri-facebook-circle-fill"></i>
+</a>
+<a class="twitter share-sns" data-type="twitter" href="javascript:;">
+<i class="ri-twitter-fill"></i>
+</a>
+<a class="google share-sns" data-type="google" href="javascript:;">
+<i class="ri-google-fill"></i>
+</a>
+</div>
+</div>
+</div>
+<div class="wx-share-modal">
+<a class="modal-close" href="javascript:;"><i class="ri-close-circle-line"></i></a>
+<p>扫一扫，分享到微信</p>
+<div class="wx-qrcode">
+<img alt="微信分享二维码" src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&amp;data=https%3A%2F%2Fmengfeng.github.io%2F2026%2F12%2F15%2Fworkbuddy-skills-mcp-wecom-guard%2F"/>
+</div>
+</div>
+<div id="share-mask"></div>
+<ul class="article-tag-list" itemprop="keywords"><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Agent/" rel="tag">Agent</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/WorkBuddy/" rel="tag">WorkBuddy</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/MCP/" rel="tag">MCP</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Vue/" rel="tag">Vue</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/TypeScript/" rel="tag">TypeScript</a></li></ul>
+</footer>
+</div>
+<nav class="article-nav">
+<a class="article-nav-link" href="/2026/12/14/server-side-context-compaction-guard/">
+<strong class="article-nav-caption">下一篇</strong>
+<div class="article-nav-title">长程 Agent 上下文快满了，为什么一压缩就丢设定还报 400？拆解 OpenAI 与 Claude 服务端 Compaction 契约与状态链守卫</div>
+</a>
+</nav>
+<link href="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.js"></script>
+<script src="https://cdn.staticfile.org/blueimp-md5/2.19.0/js/md5.min.js"></script>
+</article>
+</section>
+<footer class="footer">
+<div class="outer">
+<ul>
+<li>
+        Copyrights ©
+        2022-2026
+        <i class="ri-heart-fill heart_icon"></i> alan_mf
+      </li>
+</ul>
+<ul>
+<li>
+</li>
+</ul>
+<ul>
+<li>
+<span aria-label="全站访问统计" class="site-stats" role="group">
+<span class="site-stat"><i aria-hidden="true" class="ri-user-3-fill"></i><span class="site-stat-label">全站访客</span><span class="site-stat-value" id="busuanzi_value_site_uv">—</span></span>
+<span class="site-stat"><i aria-hidden="true" class="ri-eye-fill"></i><span class="site-stat-label">累计浏览</span><span class="site-stat-value" id="busuanzi_value_site_pv">—</span></span>
+<span class="site-stats-status" role="status">统计加载中…</span>
+</span>
+</li>
+</ul>
+<ul>
+</ul>
+<ul>
+</ul>
+<ul>
+<li>
+<!-- cnzz统计 -->
+<script src="https://s9.cnzz.com/z_stat.php?id=1278069914&amp;web_id=1278069914" type="text/javascript"></script>
+</li>
+</ul>
+</div>
+</footer>
+</main>
+<div class="float_btns">
+<div class="totop" id="totop">
+<i class="ri-arrow-up-line"></i>
+</div>
+<div class="todark" id="todark">
+<i class="ri-moon-line"></i>
+</div>
+</div>
+<aside class="sidebar on">
+<button aria-label="切换导航菜单" class="navbar-toggle"></button>
+<nav class="navbar">
+<div class="logo">
+<a href="/"><img alt="艺术码畜" src="/images/ayer-side.svg"/></a>
+</div>
+<ul class="nav nav-main">
+<li class="nav-item">
+<a class="nav-item-link" href="/">主页</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/archives">归档</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/categories">分类</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags">标签</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags/%E6%97%85%E8%A1%8C/">旅行</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="https://www.zcool.com.cn/u/21686563" rel="noopener" target="_blank">摄影</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/friends">友链</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/about">关于我</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/player">播放器</a>
+</li>
+</ul>
+</nav>
+<nav class="navbar navbar-bottom">
+<ul class="nav">
+<li class="nav-item">
+<button aria-label="搜索文章" class="nav-item-link nav-item-search" title="搜索文章" type="button">
+<i aria-hidden="true" class="ri-search-line"></i>
+</button>
+<a class="nav-item-link" href="/atom.xml" target="_blank" title="RSS Feed">
+<i class="ri-rss-line"></i>
+</a>
+</li>
+</ul>
+</nav>
+<div class="search-form-wrap">
+<div class="local-search local-search-plugin">
+<input aria-label="搜索文章" class="local-search-input" id="local-search-input" placeholder="搜索文章..." type="search"/>
+<div class="local-search-result" id="local-search-result"></div>
+</div>
+</div>
+</aside>
+<div id="mask"></div>
+<!-- #reward -->
+<div id="reward">
+<span class="close"><i class="ri-close-line"></i></span>
+<p class="reward-p"><i class="ri-cup-line"></i>请我喝杯咖啡吧~</p>
+<div class="reward-box">
+<div class="reward-item">
+<img alt="支付宝收款码" class="reward-img" src="/images/zfb.jpeg"/>
+<span class="reward-type">支付宝</span>
+</div>
+<div class="reward-item">
+<img alt="微信收款码" class="reward-img" src="/images/wx.jpeg"/>
+<span class="reward-type">微信</span>
+</div>
+</div>
+</div>
+<script src="/js/jquery-3.6.0.min.js"></script>
+<script src="/js/lazyload.min.js"></script>
+<!-- Tocbot -->
+<script src="/js/tocbot.min.js"></script>
+<script>
+  tocbot.init({
+    tocSelector: ".tocbot",
+    contentSelector: ".article-entry",
+    headingSelector: "h1, h2, h3, h4, h5, h6",
+    hasInnerContainers: true,
+    scrollSmooth: true,
+    scrollContainer: "main",
+    positionFixedSelector: ".tocbot",
+    positionFixedClass: "is-position-fixed",
+    fixedSidebarOffset: "auto",
+  });
+</script>
+<script src="/dist/main.js"></script>
+<!-- ImageViewer -->
+<!-- Root element of PhotoSwipe. Must have class pswp. -->
+<div aria-hidden="true" class="pswp" role="dialog" tabindex="-1">
+<!-- Background of PhotoSwipe.
+         It's a separate element as animating opacity is faster than rgba(). -->
+<div class="pswp__bg"></div>
+<!-- Slides wrapper with overflow:hidden. -->
+<div class="pswp__scroll-wrap">
+<!-- Container that holds slides.
+            PhotoSwipe keeps only 3 of them in the DOM to save memory.
+            Don't modify these 3 pswp__item elements, data is added later on. -->
+<div class="pswp__container">
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+</div>
+<!-- Default (PhotoSwipeUI_Default) interface on top of sliding area. Can be changed. -->
+<div class="pswp__ui pswp__ui--hidden">
+<div class="pswp__top-bar">
+<!--  Controls are self-explanatory. Order can be changed. -->
+<div class="pswp__counter"></div>
+<button class="pswp__button pswp__button--close" title="Close (Esc)"></button>
+<button class="pswp__button pswp__button--share" style="display:none" title="Share"></button>
+<button class="pswp__button pswp__button--fs" title="Toggle fullscreen"></button>
+<button class="pswp__button pswp__button--zoom" title="Zoom in/out"></button>
+<!-- Preloader demo http://codepen.io/dimsemenov/pen/yyBWoR -->
+<!-- element will get class pswp__preloader--active when preloader is running -->
+<div class="pswp__preloader">
+<div class="pswp__preloader__icn">
+<div class="pswp__preloader__cut">
+<div class="pswp__preloader__donut"></div>
+</div>
+</div>
+</div>
+</div>
+<div class="pswp__share-modal pswp__share-modal--hidden pswp__single-tap">
+<div class="pswp__share-tooltip"></div>
+</div>
+<button class="pswp__button pswp__button--arrow--left" title="Previous (arrow left)">
+</button>
+<button class="pswp__button pswp__button--arrow--right" title="Next (arrow right)">
+</button>
+<div class="pswp__caption">
+<div class="pswp__caption__center"></div>
+</div>
+</div>
+</div>
+</div>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.css" rel="stylesheet"/>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/default-skin/default-skin.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.js"></script>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe-ui-default.min.js"></script>
+<script>
+    function viewer_init() {
+        let pswpElement = document.querySelectorAll('.pswp')[0];
+        let $imgArr = document.querySelectorAll(('.article-entry img:not(.reward-img)'))
+
+        $imgArr.forEach(($em, i) => {
+            $em.onclick = () => {
+                // slider展开状态
+                // todo: 这样不好，后面改成状态
+                if (document.querySelector('.left-col.show')) return
+                let items = []
+                $imgArr.forEach(($em2, i2) => {
+                    let img = $em2.getAttribute('data-idx', i2)
+                    let src = $em2.getAttribute('data-target') || $em2.getAttribute('src')
+                    let title = $em2.getAttribute('alt')
+                    // 获得原图尺寸
+                    const image = new Image()
+                    image.src = src
+                    items.push({
+                        src: src,
+                        w: image.width || $em2.width,
+                        h: image.height || $em2.height,
+                        title: title
+                    })
+                })
+                var gallery = new PhotoSwipe(pswpElement, PhotoSwipeUI_Default, items, {
+                    index: parseInt(i)
+                });
+                gallery.init()
+            }
+        })
+    }
+    viewer_init()
+</script>
+<!-- MathJax -->
+<!-- Katex -->
+<!-- busuanzi  -->
+<script src="/js/busuanzi-2.3.pure.min.js"></script>
+<!-- ClickLove -->
+<!-- ClickBoom1 -->
+<script src="https://cdn.staticfile.org/animejs/3.2.1/anime.min.js"></script>
+<script src="/js/clickBoom1.js"></script>
+<!-- ClickBoom2 -->
+<!-- CodeCopy -->
+<link href="/css/clipboard.css" rel="stylesheet">
+<script src="https://cdn.staticfile.org/clipboard.js/2.0.10/clipboard.min.js"></script>
+<script>
+  function wait(callback, seconds) {
+    var timelag = null;
+    timelag = window.setTimeout(callback, seconds);
+  }
+  !function (e, t, a) {
+    var initCopyCode = function(){
+      var copyHtml = '';
+      copyHtml += '<button class="btn-copy" data-clipboard-snippet="">';
+      copyHtml += '<i class="ri-file-copy-2-line"></i><span>COPY</span>';
+      copyHtml += '</button>';
+      $(".highlight .code pre").before(copyHtml);
+      $(".article pre code").before(copyHtml);
+      var clipboard = new ClipboardJS('.btn-copy', {
+        target: function(trigger) {
+          return trigger.nextElementSibling;
+        }
+      });
+      clipboard.on('success', function(e) {
+        let $btn = $(e.trigger);
+        $btn.addClass('copied');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-checkbox-circle-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPIED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-checkbox-circle-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+      clipboard.on('error', function(e) {
+        e.clearSelection();
+        let $btn = $(e.trigger);
+        $btn.addClass('copy-failed');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-time-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPY FAILED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-time-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+    }
+    initCopyCode();
+  }(window, document);
+</script>
+<!-- CanvasBackground -->
+<script>
+  if (window.mermaid) {
+    mermaid.initialize({ theme: "forest" });
+  }
+</script>
+<style>
+    #music {
+        position: fixed;
+        right: 15px;
+        bottom: 0;
+        z-index: 998;
+    }
+</style>
+</link></div>
+</body>
+</html>

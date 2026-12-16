@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>长程 Agent 异步怎么接？拆解 Responses API Background Mode、折扣窗口与 Webhook 验签幂等守卫 | 艺术码畜</title>
+<meta content="hexo-theme-ayer" name="generator"/>
+<link href="/favicon.ico" rel="shortcut icon"/>
+<link href="/dist/main.css" rel="stylesheet"/>
+<link href="/css/fonts/remixicon.css" rel="stylesheet"/>
+<link href="/css/custom.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/pace/1.2.4/pace.min.js"></script>
+<!-- Global site tag (gtag.js) - Google Analytics -->
+<script async="" src="https://www.googletagmanager.com/gtag/js?id=G-G16F14RTRN"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-G16F14RTRN');
+</script>
+<script>
+var _hmt = _hmt || [];
+(function() {
+	var hm = document.createElement("script");
+	hm.src = "https://hm.baidu.com/hm.js?f5e6c5b5d28b6bff1c9eb1fcf7f6862b";
+	var s = document.getElementsByTagName("script")[0];
+	s.parentNode.insertBefore(hm, s);
+})();
+</script>
+<!-- mermaid -->
+<link href="/atom.xml" rel="alternate" title="艺术码畜" type="application/atom+xml"/>
+<meta content="围绕 OpenAI Responses API Background Mode、2h 与 8h 折扣完成窗口、ZDR 临时落盘边界以及 Standard Webhooks 验签与幂等回拉机制，对照 Anthropic Message Batches 与 Gemini Batch API，用 Vue 3 + TypeScript 实现离线异步调度预检、成本估算与 Webhook 验签工作台。" name="description"/><link href="https://mengfeng.github.io/2026/12/16/background-mode-completion-windows-webhooks-guard/" rel="canonical"/><meta content="长程 Agent 异步怎么接？拆解 Responses API Background Mode、折扣窗口与 Webhook 验签幂等守卫" property="og:title"/><meta content="围绕 OpenAI Responses API Background Mode、2h 与 8h 折扣完成窗口、ZDR 临时落盘边界以及 Standard Webhooks 验签与幂等回拉机制，对照 Anthropic Message Batches 与 Gemini Batch API，用 Vue 3 + TypeScript 实现离线异步调度预检、成本估算与 Webhook 验签工作台。" property="og:description"/><meta content="https://mengfeng.github.io/2026/12/16/background-mode-completion-windows-webhooks-guard/" property="og:url"/><link href="/css/article-tech.css" rel="stylesheet"/><meta content="https://mengfeng.github.io/images/background-mode-completion-windows-webhooks-guard/cover.webp" property="og:image"/></head>
+<body class="agent-tech">
+<div id="app">
+<canvas class="fireworks"></canvas>
+<style>
+        .fireworks {
+          position: fixed;
+          left: 0;
+          top: 0;
+          z-index: 99999;
+          pointer-events: none;
+        }
+      </style>
+<main class="content on">
+<section class="outer">
+<article class="article article-type-post" data-scroll-reveal="" id="post-2026-12-16-background-mode-completion-windows-webhooks-guard" itemprop="blogPost" itemscope="">
+<div class="article-inner">
+<header class="article-header">
+<h1 class="article-title sea-center" itemprop="name" style="border-left:0">长程 Agent 异步怎么接？拆解 Responses API Background Mode、折扣窗口与 Webhook 验签幂等守卫</h1>
+</header>
+<div class="article-meta"><a class="article-date" href="/2026/12/16/background-mode-completion-windows-webhooks-guard/"><time datetime="2026-12-16T01:45:13.635586Z" itemprop="datePublished">2026-12-16</time></a><div class="article-category"><a class="article-category-link" href="/categories/AI-Agent/">AI Agent</a></div></div>
+<div class="tocbot"></div>
+<div class="article-entry" itemprop="articleBody"><p>把多步工具调用、长文档研判或夜间批量审阅放进长程 Agent 时，同步请求最常碰到的问题不是模型能力不够，而是 HTTP 连接动辄挂起几分钟甚至更久——网关超时、客户端断线重连丢进度，或者在非高峰业务上白白按实时优先级付全价。到了 2026 年，OpenAI 在 Responses API 中把 <strong>Background Mode</strong>、<code>2h</code> / <code>8h</code> <strong>折扣完成窗口（Completion Windows）</strong> 与 <strong>Standard Webhooks</strong> 串成了一套标准的异步长程链路；Anthropic 与 Google Gemini 也分别提供面向异步批处理的 <strong>Message Batches API</strong> 与 <strong>Batch API</strong>。<a href="https://platform.openai.com/docs/guides/background">OpenAI Background Mode 指南</a> · <a href="https://platform.openai.com/docs/guides/webhooks">OpenAI Webhooks 指南</a></p>
+<p>但真正把异步调度接进前端运营后台或 Node 网关时，往往一上手就会撞上几类隐蔽故障：在 <code>2h</code> / <code>8h</code> 折扣窗口里习惯性开启 <code>stream: true</code> 或保留 <code>service_tier: "ultrafast"</code>，直接吃回一个 <code>400</code>；为了合规设置了 <code>store: false</code> 或严格零数据保留（ZDR），却不知道 Background Mode 依然会加密临时落盘；Webhook 回调接入了 <code>express.json()</code> 中间件，结果原始字节被重序列化后 HMAC-SHA256 验签全线报错；或者收到 <code>response.completed</code> 回调后没有校验 5 分钟重放窗口，也没有用 <code>webhook-id</code> 对 72 小时重试做幂等去重。</p>
+<p>本文围绕虚构工作区 <code>ASYNC-BG-616</code> 与任务 <code>JOB-804</code>，拆解 Responses API Background Mode、折扣完成窗口、ZDR 临时存储边界以及 Standard Webhooks 验签与回拉链路，并与 Anthropic Message Batches、Gemini Batch API 做工程对照。<a href="https://platform.claude.com/docs/en/build-with-claude/batch-processing">Anthropic Message Batches 指南</a> · <a href="https://ai.google.dev/gemini-api/docs/batch">Google Gemini Batch API 文档</a> 文中示例使用 Vue 3 + TypeScript 与纯 TypeScript 离线 HMAC-SHA256 验签引擎，所有请求载荷、演示签名密钥 <code>whsec_</code> 与价格基准均在本地内存运行，不发送真实模型请求，也不读取或提交真实凭据；确认采纳草稿仅更新内存中的修订号。</p>
+<p><a href="/examples/background-mode-completion-windows-webhooks-guard/">打开 Vue 交互示例</a> · <a href="/examples/background-mode-completion-windows-webhooks-guard/source.zip">下载完整源码</a></p>
+<figure class="tech-figure"><img alt="手绘小机器人坐在阳光照耀的木桌前，把长程任务卷轴分入带黄铜沙漏与发条计时器的木格，并用黄铜放大镜核对橙色蜡封信件与上锁档案铁盒。" height="1024" src="/images/background-mode-completion-windows-webhooks-guard/cover.webp" width="1536"/><figcaption>图 1　长程异步 Agent 调度隐喻：黄铜沙漏与发条计时器对应soonest/2h/8h完成窗口，上锁档案铁盒代表严格 ZDR 与临时加密存储边界，而用放大镜核对的蜡封橙色信封则象征 Standard Webhooks 的原始字节验签与幂等收件守卫。</figcaption></figure>
+<h2 id="section-1"><a class="headerlink" href="#section-1" title="Background Mode 窗口机制与跨厂商异步对照"></a>Background Mode 窗口机制与跨厂商异步对照</h2>
+<p>OpenAI Responses API 的异步能力并不是“把普通请求改成不等待”，而是围绕 <code>background: true</code> 与 <code>background_options</code> 区分了实时与延迟调度通道。只要传入 <code>background: true</code>，服务端就会返回任务响应 ID（例如 <code>resp_...</code>），任务经由 <code>queued</code>、<code>in_progress</code> 进入 <code>completed</code>、<code>failed</code>、<code>incomplete</code> 或 <code>cancelled</code> 等终态，应用层也可随时调用 <code>POST /v1/responses/{response_id}/cancel</code> 发起尽力取消。</p>
+<table>
+<thead>
+<tr>
+<th>平台与异步模式</th>
+<th>接口入口与关键字段</th>
+<th>成本折扣与周转目标</th>
+<th>工程接入约束</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>OpenAI <code>soonest</code>（默认）</td>
+<td><code>POST /v1/responses</code>，<code>background: true</code></td>
+<td>按标准价计费（0% 折扣），即时排队</td>
+<td>唯一支持 <code>stream: true</code> 的窗口，断线可用 <code>starting_after</code> 续传</td>
+</tr>
+<tr>
+<td>OpenAI <code>2h</code> / <code>8h</code> 折扣窗口</td>
+<td><code>background_options.completion_window: "2h" | "8h"</code></td>
+<td><code>2h</code> 省 <strong>30%</strong>，<code>8h</code> 省 <strong>40%</strong></td>
+<td>须 <code>background: true</code>、<code>stream: false</code>、Standard tier（<code>default</code>/<code>auto</code>），适用 GPT-6.3 Astra / GPT-6.2 / GPT-6.1 Terra / GPT-6 Luna 等模型</td>
+</tr>
+<tr>
+<td>Anthropic Message Batches</td>
+<td><code>POST /v1/messages/batches</code></td>
+<td>标准 Token 费率 <strong>50% 折扣</strong>，≤ 24 小时</td>
+<td>面向批量消息数组，通过 <code>GET /v1/messages/batches/{id}</code> 轮询状态与结果，<a href="https://platform.claude.com/docs/en/api/messages-batches">Batches API 参考</a></td>
+</tr>
+<tr>
+<td>Google Gemini Batch API</td>
+<td>Inline（&lt;20MB）或 JSONL 文件批量提交</td>
+<td>标准价格 <strong>50% 折扣</strong>，目标 24 小时</td>
+<td>独立于实时交互配额，适合大规模离线推理、评测与数据标注</td>
+</tr>
+</tbody>
+</table>
+<p>这里有两个容易在代码审查时漏掉的细节。<strong>第一是 <code>continuation_id</code></strong>：如果你的长程 Agent 是多轮推进（比如先收集证据、暂停等待再继续下一轮推理），可以在 <code>background_options</code> 里传入一个稳定的不透明标识符 <code>continuation_id</code>，把同一条工作流的多次后台请求归成一组，以便调度器维持队列连续性与调度优先级。<strong>第二是 ZDR 与 <code>store: false</code> 的临时存储例外</strong>：按照 OpenAI 官方文档，即便你在请求里显式写了 <code>store: false</code>，或者组织启用了零数据保留（Zero Data Retention），<strong>Background Mode 依然会在执行与结果待取回期间把数据加密临时落盘</strong>。因此，凡是合规红线明确要求“任何情况下都不允许临时存储响应体”的严格 ZDR 场景，绝不能开启 <code>background: true</code>。</p>
+<h2 id="section-2"><a class="headerlink" href="#section-2" title="从发包预检到 Webhook 验签回拉的四道守卫"></a>从发包预检到 Webhook 验签回拉的四道守卫</h2>
+<p>把异步任务放进后台之后，最稳妥的工程链路不是客户端死循环轮询 <code>GET /v1/responses/{id}</code>，而是让项目配置接收 Standard Webhooks 回调。按官方规范，OpenAI 发出的每个回调请求都会带上三个标准请求头——<code>webhook-id</code>、<code>webhook-timestamp</code>（Unix 秒级时间戳）和 <code>webhook-signature</code>（<code>v1,&lt;Base64&gt;</code>），请求体则只携带轻量事件元数据（如 <code>type: "response.completed"</code> 与 <code>data.id: "resp_..."</code>），不包含完整生成文本。整个发包与回调过程需要串起四道守卫：</p>
+<div class="tech-code"><div class="tech-code-label">Text</div><pre><code class="language-text">异步调度配置与 Webhook 回调
+  ▼ [1] 请求与窗口契约校验：
+  ├─ completion_window ∈ {2h, 8h} 且 stream=true 或 service_tier∉{default,auto} ─▶ 阻断（400）
+  └─ 多轮异步缺 continuation_id 或 8h 窗口高频轮询 ─▶ 提醒补充参数 / 改用 Webhook
+  ▼ [2] ZDR 与数据保留边界：
+  ├─ strictZdrPolicy=true 且 background=true ─▶ 阻断（Background 存在加密临时落盘）
+  └─ store=false 且非严格 ZDR ─▶ 显式提示异步执行期间存在短时加密暂存
+  ▼ [3] Standard Webhooks 原始字节验签与重放守卫：
+  ├─ 计算 signed = "${webhook-id}.${webhook-timestamp}.${rawBody}"（禁止先经 JSON 重序列化）
+  ├─ 用 whsec_ Base64 解码密钥校验 v1,&lt;hmac_sha256_b64&gt; ─▶ 失败返回 401
+  └─ |now - timestamp| &gt; 300s 拒收；production 环境禁止将 tolerance 放宽超 300s
+  ▼ [4] 幂等去重与按 ID 回拉：
+  ├─ OpenAI 对失败回调最长重试 72h：命中已处理 webhook-id ─▶ 返回 200 并跳过重复回拉
+  └─ 终态事件先入队再快返 200，由后台 Worker 调 GET /v1/responses/{data.id} 取回结果
+</code></pre></div>
+<p>在服务端实现时，最常见的线上踩坑集中在第三步：<strong>Web 框架的全局 <code>express.json()</code> 中间件</strong>。签名原文把“未经任何解析和空白重排的原始 HTTP Body 字节”直接拼进 <code>${webhook-id}.${webhook-timestamp}.${rawBody}</code>；只要中间件先 <code>JSON.parse</code> 再在验签前 <code>JSON.stringify</code>，哪怕只是缩进或换行少了一个空格，算出来的 HMAC-SHA256 就会和请求头里的 <code>v1,...</code> 完全对不上。此外，本地开发为了重放几小时前抓包存下来的测试回调，可以临时调大 SDK <code>unwrap()</code> 的 <code>tolerance</code>（例如 86400 秒），但<strong>上线配置必须把容差锁死在 300 秒（5 分钟）以内</strong>，否则攻击者截获一条合法回调就能无限期重放。</p>
+<h2 id="section-3"><a class="headerlink" href="#section-3" title="最小可运行实现"></a>最小可运行实现</h2>
+<p>示例把纯 TypeScript 实现的 FIPS 180-4 SHA-256、RFC 2104 HMAC-SHA256、请求窗口规则引擎、费用估算器与本地乐观锁工作区放在 <code>demo/src/core.ts</code>，Vue 3 交互工作台放在 <code>demo/src/app.ts</code>。这样不需要把 Node <code>crypto</code> 打进浏览器包，前端页和 Node 测试跑的是完全同一套验签函数。下面展示 Webhook 验签核心与原始字节比对逻辑：</p>
+<div class="tech-code"><div class="tech-code-label">ts</div><pre><code class="language-ts"><span class="k">export</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">signStandardWebhook</span><span class="p">(</span>
+<span class="w">  </span><span class="nx">secret</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="p">,</span>
+<span class="w">  </span><span class="nx">webhookId</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="p">,</span>
+<span class="w">  </span><span class="nx">timestampSec</span><span class="o">:</span><span class="w"> </span><span class="kt">number</span><span class="p">,</span>
+<span class="w">  </span><span class="nx">rawBody</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="p">,</span>
+<span class="p">)</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="kc">null</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">key</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">decodeWebhookSecret</span><span class="p">(</span><span class="nx">secret</span><span class="p">)</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">!</span><span class="nx">key</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nx">key</span><span class="p">.</span><span class="nx">length</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="mf">0</span><span class="p">)</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="kc">null</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">signedContent</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="sb">`</span><span class="si">${</span><span class="nx">webhookId</span><span class="si">}</span><span class="sb">.</span><span class="si">${</span><span class="nx">timestampSec</span><span class="si">}</span><span class="sb">.</span><span class="si">${</span><span class="nx">rawBody</span><span class="si">}</span><span class="sb">`</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">mac</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">hmacSha256Bytes</span><span class="p">(</span><span class="nx">key</span><span class="p">,</span><span class="w"> </span><span class="nx">utf8Bytes</span><span class="p">(</span><span class="nx">signedContent</span><span class="p">))</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="sb">`v1,</span><span class="si">${</span><span class="nx">bytesToBase64</span><span class="p">(</span><span class="nx">mac</span><span class="p">)</span><span class="si">}</span><span class="sb">`</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>而在 <code>evaluateWebhookSecurity</code> 中，一旦配置切换到 <code>express.json_reserialized</code>，守卫会真实把格式化后的事件 JSON 用 <code>JSON.stringify(JSON.parse(originalPayload))</code> 压缩成单行字符串，再与原始签名做恒定时间比对（<code>constantTimeEqual</code>），直观复现“Payload 字段一个没少，却因为丢失原格式而导致 401 验签失败”的现场。</p>
+<p>与此同时，本地策略工作区 <code>ASYNC-BG-616</code> 通过 <code>stageAsyncPolicyDraft</code> 与 <code>confirmAsyncPolicyDraft</code> 严格卡住草稿写入条件：只要请求契约、严格 ZDR 边界或 Webhook 验签仍处于阻断态，就不允许生成策略草稿；只有全部修复并通过预检后，才能生成带 <code>baseRevision</code> 的 <code>BG-DRAFT-&lt;rev&gt;-&lt;seq&gt;</code>，并在确认时同步校对 <code>workspaceId</code> 与 <code>expectedRevision</code>，拦截过期修订号提交（<code>409</code>）。</p>
+<h2 id="section-4"><a class="headerlink" href="#section-4" title="失败处理与真实环境边界"></a>失败处理与真实环境边界</h2>
+<p>离线工作台用规则引擎与纯 TS HMAC 演算覆盖了发包与回调接入前的高频坑，但把异步链路接入真实线上集群时，仍需补齐运行期防线：</p>
+<table>
+<thead>
+<tr>
+<th>异常与风险场景</th>
+<th>演示工作台处理方式</th>
+<th>真实生产接入必须补齐的防线</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>2h</code>/<code>8h</code> 混用 <code>stream</code> 或非标 <code>service_tier</code></td>
+<td>发包前直接拦截并生成修复后的载荷预览</td>
+<td>在统一 Responses 客户端封装层加类型与运行时断言，禁止非法组合透传</td>
+</tr>
+<tr>
+<td>严格 ZDR 工作区误开 <code>background: true</code></td>
+<td>拦截 <code>strict_zdr_prohibits_background_temp_storage</code></td>
+<td>按租户合规标签路由到同步通道，或在法务审批白名单内豁免</td>
+</tr>
+<tr>
+<td><code>express.json()</code> 破坏原始字节导致验签失败</td>
+<td>真实重序列化对比并报 <code>401</code> 阻断</td>
+<td>Webhook 路由独立挂载 <code>express.raw({ type: 'application/json' })</code>，验签后再解析</td>
+</tr>
+<tr>
+<td>重放攻击与本地测试容差误带入生产</td>
+<td>超 <code>300s</code> 或生产 <code>tolerance &gt; 300</code> 直接阻断</td>
+<td><code>tolerance</code> 只读受控常量（300s），通过环境变量强制区分 dev/prod</td>
+</tr>
+<tr>
+<td>72 小时重试重复投递与非 <code>completed</code> 终态</td>
+<td>命中 <code>processedWebhookIds</code> 返回 200 并跳过回拉</td>
+<td>使用 Redis/数据库唯一约束持久化 <code>webhook-id</code> 与任务状态机，仅按 <code>event.data.id</code> 回拉</td>
+</tr>
+</tbody>
+</table>
+<h2 id="section-5"><a class="headerlink" href="#section-5" title="验证成功与失败路径"></a>验证成功与失败路径</h2>
+<p>打开 Vue 交互工作台后，可以依次切换顶部 6 组预设剧本核验放行与拦截行为：</p>
+<ol>
+<li><strong>折扣窗口与 Webhook 验签放行（剧本 1）</strong>：使用 <code>gpt-6.3-astra</code>、<code>background: true</code>、<code>completion_window: "2h"</code>、<code>stream: false</code>、<code>service_tier: "default"</code> 与 <code>continuation_id: "cont_audit_804"</code>，配合 <code>express.raw</code> 原始字节在 15 秒偏差内完成 HMAC-SHA256 验签，工作台放行并给出 <code>-30%</code> 费用测算及 <code>GET /v1/responses/resp_804_ok</code> 回拉指引。</li>
+<li><strong>参数互斥、严格 ZDR 与中间件破坏（剧本 2、3、4）</strong>：分别演示 <code>2h</code> 窗口开启 <code>stream: true</code> + <code>ultrafast</code> 触发 <code>400</code>、严格 ZDR 开启 <code>background</code> 触发合规阻断，以及 <code>express.json()</code> 重序列化导致期望签名与接收签名不一致而返回 <code>401</code>。</li>
+<li><strong>重放拦截、幂等去重与草稿乐观锁（剧本 5、6 与修复流）</strong>：剧本 5 拦截超过 5 分钟的重放回调及生产放宽容差；剧本 6 展示 <code>wh_..._801</code> 重复到达时的幂等跳过与 <code>response.cancelled</code> 处理；对任意阻断剧本点击「一键应用推荐修复」，再依次点击「生成本地策略草稿」「确认采纳草稿（rev + 1）」与「模拟过期修订号提交」，可观察修订从 <code>rev 1</code> 升至 <code>rev 2</code> 并拦截 <code>409</code> 冲突。</li>
+</ol>
+<p>在 <code>demo/</code> 目录下运行以下离线命令可完成依赖安装、TypeScript 类型检查、12 项单元测试与构建（需要 Node.js 20+）：</p>
+<div class="tech-code"><div class="tech-code-label">sh</div><pre><code class="language-sh">npm<span class="w"> </span>ci<span class="w"> </span>--offline<span class="w"> </span>--ignore-scripts
+./node_modules/.bin/tsc<span class="w"> </span>--noEmit
+node<span class="w"> </span>build.mjs<span class="w"> </span>--test
+node<span class="w"> </span>build.mjs
+</code></pre></div>
+<h2 id="section-6"><a class="headerlink" href="#section-6" title="还可以怎么扩展"></a>还可以怎么扩展</h2>
+<p>当你的服务已经把单次后台请求与 Webhook 验签跑稳之后，还可以顺着两条方向继续完善：<strong>第一，按任务 SLA 自动在 <code>soonest</code>、<code>2h</code>、<code>8h</code> 与 Batch API 之间分流</strong>——前台交互或需要断线续传的流式展示保留 <code>soonest</code>，而夜间文档汇总、批量合规审查或异步评测自动降档到 <code>8h</code>（省 40%）或 Anthropic / Gemini Batch API（省 50%）；<strong>第二，给长时间处于 <code>queued</code>/<code>in_progress</code> 的后台任务加上超时兜底与可取消开关</strong>——当业务方主动撤回工单时，由工作台调用 <code>POST /v1/responses/{response_id}/cancel</code> 并将本地状态标记为“已请求取消（等待终态回调）”，避免无效消耗算力与重复触发下游动作。</p>
+</div>
+<!-- copyright -->
+<div class="declare">
+<ul class="post-copyright">
+<li>
+<i class="ri-copyright-line"></i>
+<strong>Copyright： </strong>
+
+          Copyright is owned by the author. For commercial reprints, please contact the author for authorization. For non-commercial reprints, please indicate the source.
+
+        </li>
+</ul>
+</div>
+<footer class="article-footer">
+<div class="share-btn">
+<span class="share-sns share-outer">
+<i class="ri-share-forward-line"></i>
+        分享
+      </span>
+<div class="share-wrap">
+<i class="arrow"></i>
+<div class="share-icons">
+<a class="weibo share-sns" data-type="weibo" href="javascript:;">
+<i class="ri-weibo-fill"></i>
+</a>
+<a class="weixin share-sns wxFab" data-type="weixin" href="javascript:;">
+<i class="ri-wechat-fill"></i>
+</a>
+<a class="qq share-sns" data-type="qq" href="javascript:;">
+<i class="ri-qq-fill"></i>
+</a>
+<a class="douban share-sns" data-type="douban" href="javascript:;">
+<i class="ri-douban-line"></i>
+</a>
+<!-- <a class="qzone share-sns" href="javascript:;" data-type="qzone">
+            <i class="icon icon-qzone"></i>
+          </a> -->
+<a class="facebook share-sns" data-type="facebook" href="javascript:;">
+<i class="ri-facebook-circle-fill"></i>
+</a>
+<a class="twitter share-sns" data-type="twitter" href="javascript:;">
+<i class="ri-twitter-fill"></i>
+</a>
+<a class="google share-sns" data-type="google" href="javascript:;">
+<i class="ri-google-fill"></i>
+</a>
+</div>
+</div>
+</div>
+<div class="wx-share-modal">
+<a class="modal-close" href="javascript:;"><i class="ri-close-circle-line"></i></a>
+<p>扫一扫，分享到微信</p>
+<div class="wx-qrcode">
+<img alt="微信分享二维码" src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&amp;data=https%3A%2F%2Fmengfeng.github.io%2F2026%2F12%2F16%2Fbackground-mode-completion-windows-webhooks-guard%2F"/>
+</div>
+</div>
+<div id="share-mask"></div>
+<ul class="article-tag-list" itemprop="keywords"><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Agent/" rel="tag">Agent</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Responses-API/" rel="tag">Responses API</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Webhooks/" rel="tag">Webhooks</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Vue/" rel="tag">Vue</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/TypeScript/" rel="tag">TypeScript</a></li></ul>
+</footer>
+</div>
+<nav class="article-nav">
+<a class="article-nav-link" href="/2026/12/15/workbuddy-skills-mcp-wecom-guard/">
+<strong class="article-nav-caption">下一篇</strong>
+<div class="article-nav-title">WorkBuddy 工程拆解：本地文件状态层、Skills 与 MCP 分层契约，以及企微远程接入权限守卫</div>
+</a>
+</nav>
+<link href="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.js"></script>
+<script src="https://cdn.staticfile.org/blueimp-md5/2.19.0/js/md5.min.js"></script>
+</article>
+</section>
+<footer class="footer">
+<div class="outer">
+<ul>
+<li>
+        Copyrights ©
+        2022-2026
+        <i class="ri-heart-fill heart_icon"></i> alan_mf
+      </li>
+</ul>
+<ul>
+<li>
+</li>
+</ul>
+<ul>
+<li>
+<span aria-label="全站访问统计" class="site-stats" role="group">
+<span class="site-stat"><i aria-hidden="true" class="ri-user-3-fill"></i><span class="site-stat-label">全站访客</span><span class="site-stat-value" id="busuanzi_value_site_uv">—</span></span>
+<span class="site-stat"><i aria-hidden="true" class="ri-eye-fill"></i><span class="site-stat-label">累计浏览</span><span class="site-stat-value" id="busuanzi_value_site_pv">—</span></span>
+<span class="site-stats-status" role="status">统计加载中…</span>
+</span>
+</li>
+</ul>
+<ul>
+</ul>
+<ul>
+</ul>
+<ul>
+<li>
+<!-- cnzz统计 -->
+<script src="https://s9.cnzz.com/z_stat.php?id=1278069914&amp;web_id=1278069914" type="text/javascript"></script>
+</li>
+</ul>
+</div>
+</footer>
+</main>
+<div class="float_btns">
+<div class="totop" id="totop">
+<i class="ri-arrow-up-line"></i>
+</div>
+<div class="todark" id="todark">
+<i class="ri-moon-line"></i>
+</div>
+</div>
+<aside class="sidebar on">
+<button aria-label="切换导航菜单" class="navbar-toggle"></button>
+<nav class="navbar">
+<div class="logo">
+<a href="/"><img alt="艺术码畜" src="/images/ayer-side.svg"/></a>
+</div>
+<ul class="nav nav-main">
+<li class="nav-item">
+<a class="nav-item-link" href="/">主页</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/archives">归档</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/categories">分类</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags">标签</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags/%E6%97%85%E8%A1%8C/">旅行</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="https://www.zcool.com.cn/u/21686563" rel="noopener" target="_blank">摄影</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/friends">友链</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/about">关于我</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/player">播放器</a>
+</li>
+</ul>
+</nav>
+<nav class="navbar navbar-bottom">
+<ul class="nav">
+<li class="nav-item">
+<button aria-label="搜索文章" class="nav-item-link nav-item-search" title="搜索文章" type="button">
+<i aria-hidden="true" class="ri-search-line"></i>
+</button>
+<a class="nav-item-link" href="/atom.xml" target="_blank" title="RSS Feed">
+<i class="ri-rss-line"></i>
+</a>
+</li>
+</ul>
+</nav>
+<div class="search-form-wrap">
+<div class="local-search local-search-plugin">
+<input aria-label="搜索文章" class="local-search-input" id="local-search-input" placeholder="搜索文章..." type="search"/>
+<div class="local-search-result" id="local-search-result"></div>
+</div>
+</div>
+</aside>
+<div id="mask"></div>
+<!-- #reward -->
+<div id="reward">
+<span class="close"><i class="ri-close-line"></i></span>
+<p class="reward-p"><i class="ri-cup-line"></i>请我喝杯咖啡吧~</p>
+<div class="reward-box">
+<div class="reward-item">
+<img alt="支付宝收款码" class="reward-img" src="/images/zfb.jpeg"/>
+<span class="reward-type">支付宝</span>
+</div>
+<div class="reward-item">
+<img alt="微信收款码" class="reward-img" src="/images/wx.jpeg"/>
+<span class="reward-type">微信</span>
+</div>
+</div>
+</div>
+<script src="/js/jquery-3.6.0.min.js"></script>
+<script src="/js/lazyload.min.js"></script>
+<!-- Tocbot -->
+<script src="/js/tocbot.min.js"></script>
+<script>
+  tocbot.init({
+    tocSelector: ".tocbot",
+    contentSelector: ".article-entry",
+    headingSelector: "h1, h2, h3, h4, h5, h6",
+    hasInnerContainers: true,
+    scrollSmooth: true,
+    scrollContainer: "main",
+    positionFixedSelector: ".tocbot",
+    positionFixedClass: "is-position-fixed",
+    fixedSidebarOffset: "auto",
+  });
+</script>
+<script src="/dist/main.js"></script>
+<!-- ImageViewer -->
+<!-- Root element of PhotoSwipe. Must have class pswp. -->
+<div aria-hidden="true" class="pswp" role="dialog" tabindex="-1">
+<!-- Background of PhotoSwipe.
+         It's a separate element as animating opacity is faster than rgba(). -->
+<div class="pswp__bg"></div>
+<!-- Slides wrapper with overflow:hidden. -->
+<div class="pswp__scroll-wrap">
+<!-- Container that holds slides.
+            PhotoSwipe keeps only 3 of them in the DOM to save memory.
+            Don't modify these 3 pswp__item elements, data is added later on. -->
+<div class="pswp__container">
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+</div>
+<!-- Default (PhotoSwipeUI_Default) interface on top of sliding area. Can be changed. -->
+<div class="pswp__ui pswp__ui--hidden">
+<div class="pswp__top-bar">
+<!--  Controls are self-explanatory. Order can be changed. -->
+<div class="pswp__counter"></div>
+<button class="pswp__button pswp__button--close" title="Close (Esc)"></button>
+<button class="pswp__button pswp__button--share" style="display:none" title="Share"></button>
+<button class="pswp__button pswp__button--fs" title="Toggle fullscreen"></button>
+<button class="pswp__button pswp__button--zoom" title="Zoom in/out"></button>
+<!-- Preloader demo http://codepen.io/dimsemenov/pen/yyBWoR -->
+<!-- element will get class pswp__preloader--active when preloader is running -->
+<div class="pswp__preloader">
+<div class="pswp__preloader__icn">
+<div class="pswp__preloader__cut">
+<div class="pswp__preloader__donut"></div>
+</div>
+</div>
+</div>
+</div>
+<div class="pswp__share-modal pswp__share-modal--hidden pswp__single-tap">
+<div class="pswp__share-tooltip"></div>
+</div>
+<button class="pswp__button pswp__button--arrow--left" title="Previous (arrow left)">
+</button>
+<button class="pswp__button pswp__button--arrow--right" title="Next (arrow right)">
+</button>
+<div class="pswp__caption">
+<div class="pswp__caption__center"></div>
+</div>
+</div>
+</div>
+</div>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.css" rel="stylesheet"/>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/default-skin/default-skin.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.js"></script>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe-ui-default.min.js"></script>
+<script>
+    function viewer_init() {
+        let pswpElement = document.querySelectorAll('.pswp')[0];
+        let $imgArr = document.querySelectorAll(('.article-entry img:not(.reward-img)'))
+
+        $imgArr.forEach(($em, i) => {
+            $em.onclick = () => {
+                // slider展开状态
+                // todo: 这样不好，后面改成状态
+                if (document.querySelector('.left-col.show')) return
+                let items = []
+                $imgArr.forEach(($em2, i2) => {
+                    let img = $em2.getAttribute('data-idx', i2)
+                    let src = $em2.getAttribute('data-target') || $em2.getAttribute('src')
+                    let title = $em2.getAttribute('alt')
+                    // 获得原图尺寸
+                    const image = new Image()
+                    image.src = src
+                    items.push({
+                        src: src,
+                        w: image.width || $em2.width,
+                        h: image.height || $em2.height,
+                        title: title
+                    })
+                })
+                var gallery = new PhotoSwipe(pswpElement, PhotoSwipeUI_Default, items, {
+                    index: parseInt(i)
+                });
+                gallery.init()
+            }
+        })
+    }
+    viewer_init()
+</script>
+<!-- MathJax -->
+<!-- Katex -->
+<!-- busuanzi  -->
+<script src="/js/busuanzi-2.3.pure.min.js"></script>
+<!-- ClickLove -->
+<!-- ClickBoom1 -->
+<script src="https://cdn.staticfile.org/animejs/3.2.1/anime.min.js"></script>
+<script src="/js/clickBoom1.js"></script>
+<!-- ClickBoom2 -->
+<!-- CodeCopy -->
+<link href="/css/clipboard.css" rel="stylesheet">
+<script src="https://cdn.staticfile.org/clipboard.js/2.0.10/clipboard.min.js"></script>
+<script>
+  function wait(callback, seconds) {
+    var timelag = null;
+    timelag = window.setTimeout(callback, seconds);
+  }
+  !function (e, t, a) {
+    var initCopyCode = function(){
+      var copyHtml = '';
+      copyHtml += '<button class="btn-copy" data-clipboard-snippet="">';
+      copyHtml += '<i class="ri-file-copy-2-line"></i><span>COPY</span>';
+      copyHtml += '</button>';
+      $(".highlight .code pre").before(copyHtml);
+      $(".article pre code").before(copyHtml);
+      var clipboard = new ClipboardJS('.btn-copy', {
+        target: function(trigger) {
+          return trigger.nextElementSibling;
+        }
+      });
+      clipboard.on('success', function(e) {
+        let $btn = $(e.trigger);
+        $btn.addClass('copied');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-checkbox-circle-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPIED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-checkbox-circle-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+      clipboard.on('error', function(e) {
+        e.clearSelection();
+        let $btn = $(e.trigger);
+        $btn.addClass('copy-failed');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-time-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPY FAILED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-time-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+    }
+    initCopyCode();
+  }(window, document);
+</script>
+<!-- CanvasBackground -->
+<script>
+  if (window.mermaid) {
+    mermaid.initialize({ theme: "forest" });
+  }
+</script>
+<style>
+    #music {
+        position: fixed;
+        right: 15px;
+        bottom: 0;
+        z-index: 998;
+    }
+</style>
+</link></div>
+</body>
+</html>

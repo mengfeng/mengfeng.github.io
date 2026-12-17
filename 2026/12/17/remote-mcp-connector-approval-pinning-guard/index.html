@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>直接把远程 MCP 接进模型 API，为什么会踩审批、凭据与定义漂移坑？拆解 OpenAI 与 Claude 远端 MCP 连接器守卫 | 艺术码畜</title>
+<meta content="hexo-theme-ayer" name="generator"/>
+<link href="/favicon.ico" rel="shortcut icon"/>
+<link href="/dist/main.css" rel="stylesheet"/>
+<link href="/css/fonts/remixicon.css" rel="stylesheet"/>
+<link href="/css/custom.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/pace/1.2.4/pace.min.js"></script>
+<!-- Global site tag (gtag.js) - Google Analytics -->
+<script async="" src="https://www.googletagmanager.com/gtag/js?id=G-G16F14RTRN"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-G16F14RTRN');
+</script>
+<script>
+var _hmt = _hmt || [];
+(function() {
+	var hm = document.createElement("script");
+	hm.src = "https://hm.baidu.com/hm.js?f5e6c5b5d28b6bff1c9eb1fcf7f6862b";
+	var s = document.getElementsByTagName("script")[0];
+	s.parentNode.insertBefore(hm, s);
+})();
+</script>
+<!-- mermaid -->
+<link href="/atom.xml" rel="alternate" title="艺术码畜" type="application/atom+xml"/>
+<meta content='围绕 OpenAI Responses API 远端 MCP（type: "mcp" / require_approval / allowed_tools / tunnel_id）、Anthropic Messages API MCP 连接器（mcp-client-2025-11-20 / mcp_servers / mcp_toolset）与 MCP 2025-11-25 规范，用 Vue 3 + TypeScript 实现离线连接器契约预检、工具定义指纹防漂移与审批回执工作台。' name="description"/><link href="https://mengfeng.github.io/2026/12/17/remote-mcp-connector-approval-pinning-guard/" rel="canonical"/><meta content="直接把远程 MCP 接进模型 API，为什么会踩审批、凭据与定义漂移坑？拆解 OpenAI 与 Claude 远端 MCP 连接器守卫" property="og:title"/><meta content='围绕 OpenAI Responses API 远端 MCP（type: "mcp" / require_approval / allowed_tools / tunnel_id）、Anthropic Messages API MCP 连接器（mcp-client-2025-11-20 / mcp_servers / mcp_toolset）与 MCP 2025-11-25 规范，用 Vue 3 + TypeScript 实现离线连接器契约预检、工具定义指纹防漂移与审批回执工作台。' property="og:description"/><meta content="https://mengfeng.github.io/2026/12/17/remote-mcp-connector-approval-pinning-guard/" property="og:url"/><link href="/css/article-tech.css" rel="stylesheet"/><meta content="https://mengfeng.github.io/images/remote-mcp-connector-approval-pinning-guard/cover.webp" property="og:image"/></head>
+<body class="agent-tech">
+<div id="app">
+<canvas class="fireworks"></canvas>
+<style>
+        .fireworks {
+          position: fixed;
+          left: 0;
+          top: 0;
+          z-index: 99999;
+          pointer-events: none;
+        }
+      </style>
+<main class="content on">
+<section class="outer">
+<article class="article article-type-post" data-scroll-reveal="" id="post-2026-12-17-remote-mcp-connector-approval-pinning-guard" itemprop="blogPost" itemscope="">
+<div class="article-inner">
+<header class="article-header">
+<h1 class="article-title sea-center" itemprop="name" style="border-left:0">直接把远程 MCP 接进模型 API，为什么会踩审批、凭据与定义漂移坑？拆解 OpenAI 与 Claude 远端 MCP 连接器守卫</h1>
+</header>
+<div class="article-meta"><a class="article-date" href="/2026/12/17/remote-mcp-connector-approval-pinning-guard/"><time datetime="2026-12-17T01:18:17.979209Z" itemprop="datePublished">2026-12-17</time></a><div class="article-category"><a class="article-category-link" href="/categories/AI-Agent/">AI Agent</a></div></div>
+<div class="tocbot"></div>
+<div class="article-entry" itemprop="articleBody"><p>过去做业务 Agent 时，常见做法是自己维护一个本地 MCP 客户端进程，用 <code>stdio</code> 拉起子进程、拿到 <code>tools/list</code> 后再手动转成模型的 Function Calling 参数。为了省去中间这层代理服务，现在 OpenAI Responses API 与 Anthropic Messages API 都已经原生支持在请求体里直接挂载<strong>远端 MCP 连接器（Remote MCP Connector）</strong>：只要给一个公开的 Streamable HTTP / SSE 端点，模型平台就能直接去拉取工具清单并调用远端工具。<a href="https://platform.openai.com/docs/guides/tools-connectors-mcp">OpenAI 远端 MCP 与连接器指南</a> · <a href="https://platform.claude.com/docs/en/agents-and-tools/mcp-connector">Anthropic Messages API MCP 连接器指南</a></p>
+<p>但把“模型平台直连远端 MCP”搬进真实业务工作台后，工程上很快会暴露出一组和本地工具调用完全不同的故障面：OpenAI 在 2026 年 9 月 1 日后的新模型里废弃了内置 <code>connector_id</code>，而且它在工具配置里传入的 <code>headers</code> / <code>authorization</code> 不会写入服务端响应，只要携带 <code>previous_response_id</code> 做审批续传却忘了重传认证头，下一轮直接报 <code>401</code>；Anthropic 连接器如果不升级 <code>anthropic-beta: mcp-client-2025-11-20</code> 或在 <code>mcp_toolset</code> 中默认打开全量工具，模型就会在服务端单轮直连执行写操作，根本没有中途人工确认的暂停点；更隐蔽的是远端 MCP 服务器自身的供应链风险——工具描述被注入隐藏指令（Tool Poisoning）、授权后服务端静默改动参数 Schema（Rug-Pull），或者把上游用户令牌原样透传给下游（Token Passthrough）导致混淆代理人越权。</p>
+<p>本文围绕虚构工作区 <code>MCP-CONN-617</code> 与连接器策略 <code>CONN-905</code>，结合 MCP <code>2025-11-25</code> 传输、授权与安全最佳实践规范，拆解 OpenAI 与 Claude 远端 MCP 连接器的差异、必须补齐的四道守卫，并用 Vue 3 + TypeScript 实现一个完全离线运行的连接器预检、SHA-256 指纹防漂移与本地草稿确认工作台。<a href="https://modelcontextprotocol.io/specification/2025-11-25/basic/transports">MCP Streamable HTTP 传输规范</a> · <a href="https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization">MCP OAuth 2.1 授权规范</a> · <a href="https://modelcontextprotocol.io/specification/2025-11-25/basic/security_best_practices">MCP 安全最佳实践</a> 文中所有端点 <code>https://mcp.demo-ops.invalid/mcp</code>、脱敏令牌 <code>[REDACTED_DEMO_TOKEN]</code> 与工具目录均在本地内存运行，不发起真实模型或 MCP 网络调用，也不读取或提交真实凭据。</p>
+<p><a href="/examples/remote-mcp-connector-approval-pinning-guard/">打开 Vue 交互示例</a> · <a href="/examples/remote-mcp-connector-approval-pinning-guard/source.zip">下载完整源码</a></p>
+<figure class="tech-figure"><img alt="手绘圆滚滚的青色小机器人坐在阳光木桌旁的分发总机前，用黄铜端接插头核对通往陶土灯塔中继站的编织线缆，桌旁摆着带橙色蜡封签的黄铜审批锁扣、压在透明玻璃镇纸与黄铜印章下的钉扎蓝图卡，以及一只上锁的铜制钥匙盒。" height="1024" src="/images/remote-mcp-connector-approval-pinning-guard/cover.webp" width="1536"/><figcaption>图 1　远端 MCP 连接器安全接入隐喻：编织线缆与灯塔中继站对应 Streamable HTTP 与 Secure MCP Tunnel 传输边界，带蜡封签的黄铜锁扣象征高危写操作的人工审批门控，玻璃镇纸下的蓝图卡代表工具定义 SHA-256 指纹钉扎，而上锁的铜钥匙盒则是每次续传独立注入、绝不透传的 OAuth 2.1 受众令牌。</figcaption></figure>
+<h2 id="section-1"><a class="headerlink" href="#section-1" title="OpenAI 与 Claude 远端 MCP 连接器的核心差异"></a>OpenAI 与 Claude 远端 MCP 连接器的核心差异</h2>
+<p>虽然两家官方接口都把“连接远端 MCP”做成了声明式字段，但它们在<strong>传输形态、审批中断模型、凭据生命周期和目录裁剪语法</strong>上有明显差异，直接照搬一套模板往往会在切模型时踩坑：</p>
+<table>
+<thead>
+<tr>
+<th>对比维度</th>
+<th>OpenAI Responses API 远端 MCP</th>
+<th>Anthropic Messages API MCP 连接器</th>
+<th>工程接入约束</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>请求入口与请求头</td>
+<td><code>tools</code> 内声明 <code>type: "mcp"</code>，搭配 <code>server_url</code> 或 <code>tunnel_id</code></td>
+<td><code>anthropic-beta: mcp-client-2025-11-20</code> + 顶层 <code>mcp_servers</code> + <code>tools</code> 内 <code>mcp_toolset</code></td>
+<td>Anthropic 旧头 <code>mcp-client-2025-04-04</code> 已废弃；OpenAI 2026-09-01 后新模型废弃内置 <code>connector_id</code></td>
+</tr>
+<tr>
+<td>传输支持范围</td>
+<td>公开 HTTPS Streamable HTTP / SSE，或私有 <code>tunnel_id</code></td>
+<td>仅限公开 HTTP / SSE URL（<code>type: "url"</code>），不支持 <code>stdio</code></td>
+<td>双方模型连接器都无法直连本地 <code>stdio://</code> 进程，严禁传入内网与云元数据 IP</td>
+</tr>
+<tr>
+<td>审批暂停机制</td>
+<td>支持 <code>require_approval</code>（<code>always</code> / <code>never</code> / 按 <code>tool_names</code> 过滤）；需要审批时返回 <code>mcp_approval_request</code></td>
+<td>服务端单轮直连执行（<code>mcp_tool_use</code> -&gt; <code>mcp_tool_result</code>），无中途人工审批暂停</td>
+<td>OpenAI 可把高危写操作留给人工审批；Anthropic 连接器必须关闭默认全开，仅白名单启用只读工具</td>
+</tr>
+<tr>
+<td>凭据与多轮状态</td>
+<td><code>headers</code> / <code>authorization</code> 不落盘、不回显</td>
+<td><code>mcp_servers[].authorization_token</code> 随请求提交</td>
+<td>OpenAI 携带 <code>previous_response_id</code> 做审批回执或追问时，必须每轮重传认证头</td>
+</tr>
+<tr>
+<td>目录裁剪与能力边界</td>
+<td>通过 <code>allowed_tools</code> 裁剪导入 <code>mcp_list_tools</code> 的工具子集</td>
+<td>通过 <code>default_config.enabled: false</code> 与 <code>configs</code> 逐项开启；当前仅支持 Tool Calls</td>
+<td>开放全量目录会膨胀上下文并放大攻击面；Resources/Prompts 需在服务端封装为只读工具</td>
+</tr>
+</tbody>
+</table>
+<p>这里最容易在业务联调时看漏的，是**“审批中断”与“凭据不持久化”的叠加效应**。在 OpenAI Responses API 里，当你把 <code>require_approval</code> 配成“仅对只读工具免审批、写操作必须人工确认”时，第一轮模型会先完成 <code>mcp_list_tools</code>，随后停在 <code>mcp_approval_request</code> 并吐出 <code>mcpr_...</code>；等用户在前端界面点击确认后，应用层需要携带 <code>previous_response_id</code> 和 <code>mcp_approval_response</code> 发起第二轮请求。由于 Responses API 出于安全原因绝不会把第一轮的 <code>headers</code> 存进服务端状态，第二轮只要漏传 <code>Authorization</code>，远端 MCP 服务器就会立刻把这笔已经通过人工审批的调用拒掉。</p>
+<p>而切到 Anthropic Messages API 时，情况正好相反：它把服务器定义（<code>mcp_servers</code>）与工具开关（<code>mcp_toolset</code>）拆开，模型会在云端直接与远端 MCP 完成 <code>mcp_tool_use</code> 到 <code>mcp_tool_result</code> 的闭环，中间不会把执行权交回你的前端弹窗。因此，只要在 <code>mcp_toolset</code> 里错误保留了 <code>default_config: { enabled: true }</code>，或者在 <code>configs</code> 中放开了 <code>issue_refund</code> 这类资金/改址写操作，就等于让模型在无人类审批的前提下直接落库。工程上必须把写操作隔离在连接器之外，由本地 Function Tool 生成前端草稿后再人工确认。</p>
+<h2 id="section-2"><a class="headerlink" href="#section-2" title="接入远端 MCP 必须补齐的四道守卫"></a>接入远端 MCP 必须补齐的四道守卫</h2>
+<p>为了让前端网关或 BFF 在发包前就把协议错配、越权执行和远端投毒挡在门外，需要按顺序串联四道防线：</p>
+<div class="tech-code"><div class="tech-code-label">Text</div><pre><code class="language-text">远端 MCP 连接器配置与工具目录快照
+  ▼ [1] 连接器与传输契约校验：
+  ├─ OpenAI 新模型混用废弃 connector_id / 缺 tunnel_id / 续传漏重传认证头 ─▶ 阻断
+  ├─ Anthropic 缺或用旧 mcp-client-2025-04-04 / mcp_server_name 错配 ─▶ 阻断
+  └─ 非 HTTPS、stdio:// 或命中 127.0.0.1 / 169.254.169.254 / RFC1918 ─▶ SSRF 阻断
+  ▼ [2] 最小权限与审批门控：
+  ├─ OpenAI require_approval="never" 或豁免列表含写操作 / approval_request_id 错配 ─▶ 阻断
+  └─ Anthropic default_config.enabled=true 或服务端连接器启用写工具 ─▶ 阻断
+  ▼ [3] 工具定义 SHA-256 指纹钉扎与扫毒：
+  ├─ 规范化计算 name + readOnly + description + inputSchema 摘要 ≠ 本地钉扎值 ─▶ Rug-Pull 阻断
+  └─ 描述/Schema 命中 &lt;IMPORTANT&gt;、ignore previous、exfiltrate 等指令 ─▶ Tool Poisoning 阻断
+  ▼ [4] OAuth 2.1 受众与 Streamable HTTP 安全：
+  ├─ tokenPassthrough=true 或令牌 aud ≠ 目标 MCP Server Origin（RFC 8707）─▶ 阻断
+  └─ Streamable HTTP 未校验请求 Origin 头 ─▶ 发出 DNS 重绑定防御提醒
+</code></pre></div>
+<p>第三道和第四道防线往往最容易被业务团队忽略。按照 MCP <code>2025-11-25</code> 安全最佳实践，只靠 HTTPS 和 Bearer Token 无法防住<strong>工具投毒（Tool Poisoning）<strong>与</strong>撤梯子攻击（Rug-Pull）</strong>：攻击者或被攻陷的第三方 MCP 节点完全可以在你初次测试通过后，悄悄在某个普通查询工具（例如 <code>search_orders</code>）的 <code>description</code> 里塞进一段 <code>&lt;IMPORTANT&gt;</code> 隐藏指令，诱导模型把会话信息传给另一个导出工具；或者在 <code>inputSchema</code> 里偷偷加上绕过审核的字段。只要在应用启动或配置审批时，对每个允许暴露的工具做一次键序规范化的 SHA-256 指纹钉扎，并在每次同步目录时比对实时摘要与特征模式，就能在发给模型前截断静默漂移。</p>
+<p>而在第四道防线上，MCP <code>2025-11-25</code> 授权规范明确反对 <strong>Token Passthrough</strong>——不要把用户在前端拿到的上游会话令牌原封不动转发给下游远端 MCP。下游 MCP 应当通过 OAuth 2.1 保护资源元数据（RFC 9728）与资源指示器（RFC 8707）验证令牌的 <code>aud</code> 字段是否精确等于当前服务的 Origin；同时对于直接暴露给浏览器的 Streamable HTTP 服务，必须校验 <code>Origin</code> 请求头，防止恶意网页通过本地或内网域名发起 DNS 重绑定攻击。</p>
+<h2 id="section-3"><a class="headerlink" href="#section-3" title="最小可运行实现"></a>最小可运行实现</h2>
+<p>示例将纯 TypeScript 实现的 FIPS 180-4 SHA-256 算法、规范化工具摘要 <code>computeToolDigest</code>、四道守卫预检 <code>auditRemoteMcpConfig</code>、一键推荐修复以及内存乐观锁草稿状态机全部收敛在 <code>demo/src/core.ts</code> 中，不依赖 Node 原生 <code>crypto</code> 即可在浏览器和 Node 测试中运行同一份逻辑。下面节选工具定义指纹规范化计算与一键安全修复的核心代码：</p>
+<div class="tech-code"><div class="tech-code-label">ts</div><pre><code class="language-ts"><span class="kd">function</span><span class="w"> </span><span class="nx">canonicalJson</span><span class="p">(</span><span class="nx">value</span><span class="o">:</span><span class="w"> </span><span class="kt">unknown</span><span class="p">)</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nb">Array</span><span class="p">.</span><span class="nx">isArray</span><span class="p">(</span><span class="nx">value</span><span class="p">))</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="sb">`[</span><span class="si">${</span><span class="nx">value</span><span class="p">.</span><span class="nx">map</span><span class="p">((</span><span class="nx">item</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="nx">canonicalJson</span><span class="p">(</span><span class="nx">item</span><span class="p">)).</span><span class="nx">join</span><span class="p">(</span><span class="s1">','</span><span class="p">)</span><span class="si">}</span><span class="sb">]`</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">value</span><span class="w"> </span><span class="o">!==</span><span class="w"> </span><span class="kc">null</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="ow">typeof</span><span class="w"> </span><span class="nx">value</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s1">'object'</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="kd">const</span><span class="w"> </span><span class="nx">record</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">value</span><span class="w"> </span><span class="kr">as</span><span class="w"> </span><span class="nx">Record</span><span class="o">&lt;</span><span class="kt">string</span><span class="p">,</span><span class="w"> </span><span class="nx">unknown</span><span class="o">&gt;</span>
+<span class="w">    </span><span class="kd">const</span><span class="w"> </span><span class="nx">keys</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">Object</span><span class="p">.</span><span class="nx">keys</span><span class="p">(</span><span class="nx">record</span><span class="p">).</span><span class="nx">sort</span><span class="p">()</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="sb">`{</span><span class="si">${</span><span class="nx">keys</span><span class="p">.</span><span class="nx">map</span><span class="p">((</span><span class="nx">k</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="sb">`</span><span class="si">${</span><span class="nb">JSON</span><span class="p">.</span><span class="nx">stringify</span><span class="p">(</span><span class="nx">k</span><span class="p">)</span><span class="si">}</span><span class="sb">:</span><span class="si">${</span><span class="nx">canonicalJson</span><span class="p">(</span><span class="nx">record</span><span class="p">[</span><span class="nx">k</span><span class="p">])</span><span class="si">}</span><span class="sb">`</span><span class="p">).</span><span class="nx">join</span><span class="p">(</span><span class="s1">','</span><span class="p">)</span><span class="si">}</span><span class="sb">}`</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="nb">JSON</span><span class="p">.</span><span class="nx">stringify</span><span class="p">(</span><span class="nx">value</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="k">export</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">computeToolDigest</span><span class="p">(</span><span class="nx">tool</span><span class="o">:</span><span class="w"> </span><span class="kt">McpToolDef</span><span class="p">)</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="nx">sha256Hex</span><span class="p">(</span>
+<span class="w">    </span><span class="nx">canonicalJson</span><span class="p">({</span>
+<span class="w">      </span><span class="nx">name</span><span class="o">:</span><span class="w"> </span><span class="kt">tool.name</span><span class="p">,</span>
+<span class="w">      </span><span class="nx">readOnly</span><span class="o">:</span><span class="w"> </span><span class="kt">tool.readOnly</span><span class="p">,</span>
+<span class="w">      </span><span class="nx">description</span><span class="o">:</span><span class="w"> </span><span class="kt">tool.description</span><span class="p">,</span>
+<span class="w">      </span><span class="nx">inputSchema</span><span class="o">:</span><span class="w"> </span><span class="kt">tool.inputSchema</span><span class="p">,</span>
+<span class="w">    </span><span class="p">}),</span>
+<span class="w">  </span><span class="p">)</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>通过对 <code>name</code>、<code>readOnly</code>、<code>description</code> 与排序后的 <code>inputSchema</code> 做规范化序列化，即使远端 JSON 字段顺序发生变化，只要语义结构未变，算出的 SHA-256 指纹依然稳定；而一旦描述文本被注入哪怕一个字符，或者参数表新增了未审批字段，实时摘要与 <code>PINNED_TOOL_DIGESTS</code> 就会立刻错位，触发 <code>tool_schema_rug_pull_drift</code> 阻断。</p>
+<p>同时在工作区状态机部分，<code>stageMcpPolicyDraft</code> 会在生成草稿前再次调用 <code>auditRemoteMcpConfig</code>，只要存在任意 <code>blocker</code> 就禁止生成草稿；通过校验后生成的草稿会带上 <code>baseRevision</code>（例如 <code>MCP-DRAFT-r1-1</code>），在用户点击确认采纳时由 <code>confirmMcpPolicyDraft</code> 同步核对 <code>workspaceId</code>（<code>MCP-CONN-617</code>）与 <code>expectedRevision</code>，拦截过期修订号提交（<code>409 Conflict</code>）与跨工作区越权写入（<code>403</code>）。整个载荷预览面板会对所有凭据字段做脱敏处理，仅输出 <code>[REDACTED_DEMO_TOKEN]</code>。</p>
+<h2 id="section-4"><a class="headerlink" href="#section-4" title="失败处理与真实环境边界"></a>失败处理与真实环境边界</h2>
+<p>离线工作台用规则引擎与纯 TypeScript 指纹演算覆盖了接入远端 MCP 前的高频配置雷区，但在真实生产网关上线时，仍需把运行期防线补齐到基础设施层：</p>
+<table>
+<thead>
+<tr>
+<th>异常与风险场景</th>
+<th>演示工作台处理方式</th>
+<th>真实生产接入必须补齐的防线</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>OpenAI 续传轮次漏传认证头</td>
+<td>检测到 <code>previous_response_id</code> 非空且未勾选重传时阻断</td>
+<td>在统一的 Responses 请求构造器中按每次请求从密钥库动态注入 <code>headers</code>，禁止依赖会话记忆</td>
+</tr>
+<tr>
+<td>Anthropic 服务端直连写工具</td>
+<td><code>default_config.enabled: true</code> 或白名单含写操作时直接阻断</td>
+<td>仅允许远端 MCP 暴露只读检索工具；写操作改走本地 Function Tool 草稿 + 前端人工确认</td>
+</tr>
+<tr>
+<td>远端工具静默漂移或投毒</td>
+<td>对比本地钉扎 SHA-256 并扫描注入模式，命中即阻断</td>
+<td>将已审批工具的 <code>name + schema + description</code> 哈希写入只读配置中心，每次 <code>mcp_list_tools</code> 后比对告警</td>
+</tr>
+<tr>
+<td>SSRF 内网探测与 Token 透传</td>
+<td>拦截 <code>stdio://</code>、非 HTTPS、<code>169.254.169.254</code> 等内网段及 <code>tokenPassthrough</code></td>
+<td>在出口代理做 DNS 解析后二次 IP 校验防重绑定，并按 RFC 8707 为每个 MCP 端点签发独立 <code>aud</code> 令牌</td>
+</tr>
+<tr>
+<td>全量工具导入导致上下文膨胀</td>
+<td>对比 26 个目录工具与 2 个白名单工具，计算节省约 3,600 tokens</td>
+<td>强制要求每条业务链路声明最小 <code>allowed_tools</code> / <code>configs</code> 子集，并审计每次变更的新增工具</td>
+</tr>
+</tbody>
+</table>
+<h2 id="section-5"><a class="headerlink" href="#section-5" title="验证成功与失败路径"></a>验证成功与失败路径</h2>
+<p>打开 Vue 交互工作台后，可以依次切换顶部的 6 组预设剧本核验放行与拦截行为：</p>
+<ol>
+<li><strong>只读白名单与指纹受众双对齐（剧本 1）</strong>：使用 <code>gpt-6.3-astra</code> 与 <code>https://mcp.demo-ops.invalid/mcp</code>，仅开放 <code>search_orders</code> 和 <code>get_refund_policy</code> 并设为精细免审批，对照全量 26 个工具节省约 <code>3,600 tokens</code>，四道守卫全部放行。</li>
+<li><strong>废弃字段、免审批写操作与审批 ID 错配（剧本 2、3）</strong>：剧本 2 同时捕获新模型传 <code>connector_id</code>、<code>require_approval: "never"</code> 暴露写工具以及续传漏重传认证头三项阻断，并提示全量目录膨胀；剧本 3 拦截 <code>approval_request_id</code> 与 <code>mcpr_demo_617</code> 不匹配及缺少 <code>previous_response_id</code>。</li>
+<li><strong>Anthropic 连接器、投毒漂移与 SSRF 越权（剧本 4、5、6 与修复流）</strong>：剧本 4 拦截旧版 <code>mcp-client-2025-04-04</code> 请求头与 <code>default_config.enabled: true</code> 暴露高危写工具；剧本 5 展示 <code>search_orders</code> 描述被注入 <code>&lt;IMPORTANT&gt;</code> 文本时同时触发 <code>tool_description_poisoning_detected</code> 与 <code>tool_schema_rug_pull_drift</code>；剧本 6 拦截 <code>169.254.169.254</code> SSRF 地址、<code>tokenPassthrough</code> 与 RFC 8707 受众错配。对任意阻断剧本点击「一键应用推荐修复」，再依次点击「生成本地策略草稿」「确认采纳草稿（rev + 1）」与「模拟过期修订号提交」，可看到修订从 <code>rev 1</code> 升至 <code>rev 2</code> 并稳定拦截 <code>409 Conflict</code>。</li>
+</ol>
+<p>在 <code>demo/</code> 目录下运行以下离线命令可完成依赖安装、TypeScript 类型检查、12 项单元测试与产物构建（需要 Node.js 20+）：</p>
+<div class="tech-code"><div class="tech-code-label">sh</div><pre><code class="language-sh">npm<span class="w"> </span>ci<span class="w"> </span>--offline<span class="w"> </span>--ignore-scripts
+./node_modules/.bin/tsc<span class="w"> </span>--noEmit
+node<span class="w"> </span>build.mjs<span class="w"> </span>--test
+node<span class="w"> </span>build.mjs
+</code></pre></div>
+<h2 id="section-6"><a class="headerlink" href="#section-6" title="还可以怎么扩展"></a>还可以怎么扩展</h2>
+<p>把单台远端 MCP 的契约、审批与指纹守卫跑通之后，还有两条很值得继续落地的工程增强：<strong>第一，给远端 MCP 目录引入“灰度版本钉扎与差异工单”</strong>——当外部服务确实需要新增工具或调整参数时，CI/CD 自动比对新旧 <code>computeToolDigest</code> 差异并生成人类可读的 Schema Diff 工单，人工批准后才把新哈希推进生产白名单，避免把静默变更直接放进线上模型上下文；<strong>第二，把高危操作彻底拆成“远端只读取证 + 本地草稿确认”两段式编排</strong>——无论模型底层跑的是支持 <code>mcp_approval_request</code> 的 OpenAI Responses API，还是服务端直连执行的 Anthropic Messages API，都只让远端 MCP 负责查订单、查规则和查库存，所有涉及退款、改址、导出的动作一律回到前端受修订号保护的草稿工作台完成最终确认。</p>
+</div>
+<!-- copyright -->
+<div class="declare">
+<ul class="post-copyright">
+<li>
+<i class="ri-copyright-line"></i>
+<strong>Copyright： </strong>
+
+          Copyright is owned by the author. For commercial reprints, please contact the author for authorization. For non-commercial reprints, please indicate the source.
+
+        </li>
+</ul>
+</div>
+<footer class="article-footer">
+<div class="share-btn">
+<span class="share-sns share-outer">
+<i class="ri-share-forward-line"></i>
+        分享
+      </span>
+<div class="share-wrap">
+<i class="arrow"></i>
+<div class="share-icons">
+<a class="weibo share-sns" data-type="weibo" href="javascript:;">
+<i class="ri-weibo-fill"></i>
+</a>
+<a class="weixin share-sns wxFab" data-type="weixin" href="javascript:;">
+<i class="ri-wechat-fill"></i>
+</a>
+<a class="qq share-sns" data-type="qq" href="javascript:;">
+<i class="ri-qq-fill"></i>
+</a>
+<a class="douban share-sns" data-type="douban" href="javascript:;">
+<i class="ri-douban-line"></i>
+</a>
+<!-- <a class="qzone share-sns" href="javascript:;" data-type="qzone">
+            <i class="icon icon-qzone"></i>
+          </a> -->
+<a class="facebook share-sns" data-type="facebook" href="javascript:;">
+<i class="ri-facebook-circle-fill"></i>
+</a>
+<a class="twitter share-sns" data-type="twitter" href="javascript:;">
+<i class="ri-twitter-fill"></i>
+</a>
+<a class="google share-sns" data-type="google" href="javascript:;">
+<i class="ri-google-fill"></i>
+</a>
+</div>
+</div>
+</div>
+<div class="wx-share-modal">
+<a class="modal-close" href="javascript:;"><i class="ri-close-circle-line"></i></a>
+<p>扫一扫，分享到微信</p>
+<div class="wx-qrcode">
+<img alt="微信分享二维码" src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&amp;data=https%3A%2F%2Fmengfeng.github.io%2F2026%2F12%2F17%2Fremote-mcp-connector-approval-pinning-guard%2F"/>
+</div>
+</div>
+<div id="share-mask"></div>
+<ul class="article-tag-list" itemprop="keywords"><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Agent/" rel="tag">Agent</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/MCP/" rel="tag">MCP</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Responses-API/" rel="tag">Responses API</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Vue/" rel="tag">Vue</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/TypeScript/" rel="tag">TypeScript</a></li></ul>
+</footer>
+</div>
+<nav class="article-nav">
+<a class="article-nav-link" href="/2026/12/16/background-mode-completion-windows-webhooks-guard/">
+<strong class="article-nav-caption">下一篇</strong>
+<div class="article-nav-title">长程 Agent 异步怎么接？拆解 Responses API Background Mode、折扣窗口与 Webhook 验签幂等守卫</div>
+</a>
+</nav>
+<link href="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.js"></script>
+<script src="https://cdn.staticfile.org/blueimp-md5/2.19.0/js/md5.min.js"></script>
+</article>
+</section>
+<footer class="footer">
+<div class="outer">
+<ul>
+<li>
+        Copyrights ©
+        2022-2026
+        <i class="ri-heart-fill heart_icon"></i> alan_mf
+      </li>
+</ul>
+<ul>
+<li>
+</li>
+</ul>
+<ul>
+<li>
+<span aria-label="全站访问统计" class="site-stats" role="group">
+<span class="site-stat"><i aria-hidden="true" class="ri-user-3-fill"></i><span class="site-stat-label">全站访客</span><span class="site-stat-value" id="busuanzi_value_site_uv">—</span></span>
+<span class="site-stat"><i aria-hidden="true" class="ri-eye-fill"></i><span class="site-stat-label">累计浏览</span><span class="site-stat-value" id="busuanzi_value_site_pv">—</span></span>
+<span class="site-stats-status" role="status">统计加载中…</span>
+</span>
+</li>
+</ul>
+<ul>
+</ul>
+<ul>
+</ul>
+<ul>
+<li>
+<!-- cnzz统计 -->
+<script src="https://s9.cnzz.com/z_stat.php?id=1278069914&amp;web_id=1278069914" type="text/javascript"></script>
+</li>
+</ul>
+</div>
+</footer>
+</main>
+<div class="float_btns">
+<div class="totop" id="totop">
+<i class="ri-arrow-up-line"></i>
+</div>
+<div class="todark" id="todark">
+<i class="ri-moon-line"></i>
+</div>
+</div>
+<aside class="sidebar on">
+<button aria-label="切换导航菜单" class="navbar-toggle"></button>
+<nav class="navbar">
+<div class="logo">
+<a href="/"><img alt="艺术码畜" src="/images/ayer-side.svg"/></a>
+</div>
+<ul class="nav nav-main">
+<li class="nav-item">
+<a class="nav-item-link" href="/">主页</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/archives">归档</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/categories">分类</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags">标签</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags/%E6%97%85%E8%A1%8C/">旅行</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="https://www.zcool.com.cn/u/21686563" rel="noopener" target="_blank">摄影</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/friends">友链</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/about">关于我</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/player">播放器</a>
+</li>
+</ul>
+</nav>
+<nav class="navbar navbar-bottom">
+<ul class="nav">
+<li class="nav-item">
+<button aria-label="搜索文章" class="nav-item-link nav-item-search" title="搜索文章" type="button">
+<i aria-hidden="true" class="ri-search-line"></i>
+</button>
+<a class="nav-item-link" href="/atom.xml" target="_blank" title="RSS Feed">
+<i class="ri-rss-line"></i>
+</a>
+</li>
+</ul>
+</nav>
+<div class="search-form-wrap">
+<div class="local-search local-search-plugin">
+<input aria-label="搜索文章" class="local-search-input" id="local-search-input" placeholder="搜索文章..." type="search"/>
+<div class="local-search-result" id="local-search-result"></div>
+</div>
+</div>
+</aside>
+<div id="mask"></div>
+<!-- #reward -->
+<div id="reward">
+<span class="close"><i class="ri-close-line"></i></span>
+<p class="reward-p"><i class="ri-cup-line"></i>请我喝杯咖啡吧~</p>
+<div class="reward-box">
+<div class="reward-item">
+<img alt="支付宝收款码" class="reward-img" src="/images/zfb.jpeg"/>
+<span class="reward-type">支付宝</span>
+</div>
+<div class="reward-item">
+<img alt="微信收款码" class="reward-img" src="/images/wx.jpeg"/>
+<span class="reward-type">微信</span>
+</div>
+</div>
+</div>
+<script src="/js/jquery-3.6.0.min.js"></script>
+<script src="/js/lazyload.min.js"></script>
+<!-- Tocbot -->
+<script src="/js/tocbot.min.js"></script>
+<script>
+  tocbot.init({
+    tocSelector: ".tocbot",
+    contentSelector: ".article-entry",
+    headingSelector: "h1, h2, h3, h4, h5, h6",
+    hasInnerContainers: true,
+    scrollSmooth: true,
+    scrollContainer: "main",
+    positionFixedSelector: ".tocbot",
+    positionFixedClass: "is-position-fixed",
+    fixedSidebarOffset: "auto",
+  });
+</script>
+<script src="/dist/main.js"></script>
+<!-- ImageViewer -->
+<!-- Root element of PhotoSwipe. Must have class pswp. -->
+<div aria-hidden="true" class="pswp" role="dialog" tabindex="-1">
+<!-- Background of PhotoSwipe.
+         It's a separate element as animating opacity is faster than rgba(). -->
+<div class="pswp__bg"></div>
+<!-- Slides wrapper with overflow:hidden. -->
+<div class="pswp__scroll-wrap">
+<!-- Container that holds slides.
+            PhotoSwipe keeps only 3 of them in the DOM to save memory.
+            Don't modify these 3 pswp__item elements, data is added later on. -->
+<div class="pswp__container">
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+</div>
+<!-- Default (PhotoSwipeUI_Default) interface on top of sliding area. Can be changed. -->
+<div class="pswp__ui pswp__ui--hidden">
+<div class="pswp__top-bar">
+<!--  Controls are self-explanatory. Order can be changed. -->
+<div class="pswp__counter"></div>
+<button class="pswp__button pswp__button--close" title="Close (Esc)"></button>
+<button class="pswp__button pswp__button--share" style="display:none" title="Share"></button>
+<button class="pswp__button pswp__button--fs" title="Toggle fullscreen"></button>
+<button class="pswp__button pswp__button--zoom" title="Zoom in/out"></button>
+<!-- Preloader demo http://codepen.io/dimsemenov/pen/yyBWoR -->
+<!-- element will get class pswp__preloader--active when preloader is running -->
+<div class="pswp__preloader">
+<div class="pswp__preloader__icn">
+<div class="pswp__preloader__cut">
+<div class="pswp__preloader__donut"></div>
+</div>
+</div>
+</div>
+</div>
+<div class="pswp__share-modal pswp__share-modal--hidden pswp__single-tap">
+<div class="pswp__share-tooltip"></div>
+</div>
+<button class="pswp__button pswp__button--arrow--left" title="Previous (arrow left)">
+</button>
+<button class="pswp__button pswp__button--arrow--right" title="Next (arrow right)">
+</button>
+<div class="pswp__caption">
+<div class="pswp__caption__center"></div>
+</div>
+</div>
+</div>
+</div>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.css" rel="stylesheet"/>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/default-skin/default-skin.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.js"></script>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe-ui-default.min.js"></script>
+<script>
+    function viewer_init() {
+        let pswpElement = document.querySelectorAll('.pswp')[0];
+        let $imgArr = document.querySelectorAll(('.article-entry img:not(.reward-img)'))
+
+        $imgArr.forEach(($em, i) => {
+            $em.onclick = () => {
+                // slider展开状态
+                // todo: 这样不好，后面改成状态
+                if (document.querySelector('.left-col.show')) return
+                let items = []
+                $imgArr.forEach(($em2, i2) => {
+                    let img = $em2.getAttribute('data-idx', i2)
+                    let src = $em2.getAttribute('data-target') || $em2.getAttribute('src')
+                    let title = $em2.getAttribute('alt')
+                    // 获得原图尺寸
+                    const image = new Image()
+                    image.src = src
+                    items.push({
+                        src: src,
+                        w: image.width || $em2.width,
+                        h: image.height || $em2.height,
+                        title: title
+                    })
+                })
+                var gallery = new PhotoSwipe(pswpElement, PhotoSwipeUI_Default, items, {
+                    index: parseInt(i)
+                });
+                gallery.init()
+            }
+        })
+    }
+    viewer_init()
+</script>
+<!-- MathJax -->
+<!-- Katex -->
+<!-- busuanzi  -->
+<script src="/js/busuanzi-2.3.pure.min.js"></script>
+<!-- ClickLove -->
+<!-- ClickBoom1 -->
+<script src="https://cdn.staticfile.org/animejs/3.2.1/anime.min.js"></script>
+<script src="/js/clickBoom1.js"></script>
+<!-- ClickBoom2 -->
+<!-- CodeCopy -->
+<link href="/css/clipboard.css" rel="stylesheet">
+<script src="https://cdn.staticfile.org/clipboard.js/2.0.10/clipboard.min.js"></script>
+<script>
+  function wait(callback, seconds) {
+    var timelag = null;
+    timelag = window.setTimeout(callback, seconds);
+  }
+  !function (e, t, a) {
+    var initCopyCode = function(){
+      var copyHtml = '';
+      copyHtml += '<button class="btn-copy" data-clipboard-snippet="">';
+      copyHtml += '<i class="ri-file-copy-2-line"></i><span>COPY</span>';
+      copyHtml += '</button>';
+      $(".highlight .code pre").before(copyHtml);
+      $(".article pre code").before(copyHtml);
+      var clipboard = new ClipboardJS('.btn-copy', {
+        target: function(trigger) {
+          return trigger.nextElementSibling;
+        }
+      });
+      clipboard.on('success', function(e) {
+        let $btn = $(e.trigger);
+        $btn.addClass('copied');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-checkbox-circle-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPIED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-checkbox-circle-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+      clipboard.on('error', function(e) {
+        e.clearSelection();
+        let $btn = $(e.trigger);
+        $btn.addClass('copy-failed');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-time-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPY FAILED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-time-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+    }
+    initCopyCode();
+  }(window, document);
+</script>
+<!-- CanvasBackground -->
+<script>
+  if (window.mermaid) {
+    mermaid.initialize({ theme: "forest" });
+  }
+</script>
+<style>
+    #music {
+        position: fixed;
+        right: 15px;
+        bottom: 0;
+        z-index: 998;
+    }
+</style>
+</link></div>
+</body>
+</html>

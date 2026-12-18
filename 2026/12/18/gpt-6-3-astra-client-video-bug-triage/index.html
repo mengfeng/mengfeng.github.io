@@ -1,0 +1,587 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>用 GPT-6.3 Astra 排查前端录屏 Bug：原生 video_read 客户端无上传循环、抽帧守卫与成本边界 | 艺术码畜</title>
+<meta content="hexo-theme-ayer" name="generator"/>
+<link href="/favicon.ico" rel="shortcut icon"/>
+<link href="/dist/main.css" rel="stylesheet"/>
+<link href="/css/fonts/remixicon.css" rel="stylesheet"/>
+<link href="/css/custom.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/pace/1.2.4/pace.min.js"></script>
+<!-- Global site tag (gtag.js) - Google Analytics -->
+<script async="" src="https://www.googletagmanager.com/gtag/js?id=G-G16F14RTRN"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-G16F14RTRN');
+</script>
+<script>
+var _hmt = _hmt || [];
+(function() {
+	var hm = document.createElement("script");
+	hm.src = "https://hm.baidu.com/hm.js?f5e6c5b5d28b6bff1c9eb1fcf7f6862b";
+	var s = document.getElementsByTagName("script")[0];
+	s.parentNode.insertBefore(hm, s);
+})();
+</script>
+<!-- mermaid -->
+<link href="/atom.xml" rel="alternate" title="艺术码畜" type="application/atom+xml"/>
+<meta content='基于 GPT-6.3 Astra 原生 video_read 工具与 execution: "client" 无上传架构，用 Vue 3 + TypeScript 实现离线前端录屏 Bug 排查循环、抽帧/裁剪/音轨契约校验、512 MiB / 64 MiB 负载守卫与本地缺陷单草稿工作台。' name="description"/><link href="https://mengfeng.github.io/2026/12/18/gpt-6-3-astra-client-video-bug-triage/" rel="canonical"/><meta content="用 GPT-6.3 Astra 排查前端录屏 Bug：原生 video_read 客户端无上传循环、抽帧守卫与成本边界" property="og:title"/><meta content='基于 GPT-6.3 Astra 原生 video_read 工具与 execution: "client" 无上传架构，用 Vue 3 + TypeScript 实现离线前端录屏 Bug 排查循环、抽帧/裁剪/音轨契约校验、512 MiB / 64 MiB 负载守卫与本地缺陷单草稿工作台。' property="og:description"/><meta content="https://mengfeng.github.io/2026/12/18/gpt-6-3-astra-client-video-bug-triage/" property="og:url"/><link href="/css/article-tech.css" rel="stylesheet"/><meta content="https://mengfeng.github.io/images/gpt-6-3-astra-client-video-bug-triage/cover.webp" property="og:image"/></head>
+<body class="agent-tech">
+<div id="app">
+<canvas class="fireworks"></canvas>
+<style>
+        .fireworks {
+          position: fixed;
+          left: 0;
+          top: 0;
+          z-index: 99999;
+          pointer-events: none;
+        }
+      </style>
+<main class="content on">
+<section class="outer">
+<article class="article article-type-post" data-scroll-reveal="" id="post-2026-12-18-gpt-6-3-astra-client-video-bug-triage" itemprop="blogPost" itemscope="">
+<div class="article-inner">
+<header class="article-header">
+<h1 class="article-title sea-center" itemprop="name" style="border-left:0">用 GPT-6.3 Astra 排查前端录屏 Bug：原生 video_read 客户端无上传循环、抽帧守卫与成本边界</h1>
+</header>
+<div class="article-meta"><a class="article-date" href="/2026/12/18/gpt-6-3-astra-client-video-bug-triage/"><time datetime="2026-12-18T00:47:41.586376Z" itemprop="datePublished">2026-12-18</time></a><div class="article-category"><a class="article-category-link" href="/categories/AI-Agent/">AI Agent</a></div></div>
+<div class="tocbot"></div>
+<div class="article-entry" itemprop="articleBody"><p>在前端业务系统里排查“用户点完按钮卡死、报错提示音一闪而过”这类偶发缺陷时，客服或测试团队常常会发来一段十几秒的桌面录屏。过去要把这段视频交给模型分析，工程上只有两条路：要么提前用 FFmpeg 按固定 <code>1 fps</code> 把整段视频切成长长的图片列表塞进多模态请求——既浪费大量无效帧 Token，又丢掉了报错瞬间的声轨线索；要么把包含客户表单信息或内部后台界面的原始录屏整包上传到模型平台。</p>
+<p>OpenAI 最新旗舰模型 <strong>GPT-6.3 Astra</strong>（API 模型标识 <code>gpt-6.3-astra</code>）在 Responses API 中引入了原生的 <strong><code>video_read</code></strong> 视频理解工具，而且当前只有 <code>gpt-6.3-astra</code> 支持这项能力。<a href="https://developers.openai.com/api/docs/models/gpt-6.3-astra">GPT-6.3 Astra 模型文档</a> · <a href="https://developers.openai.com/api/docs/guides/tools-video-understanding">OpenAI 视频理解指南</a> 它最有工程价值的设计在于允许模型以 Agent 的方式按需局部读取视频，并且把执行模式拆成两种：<code>execution: "server"</code>（通过 Files API 上传后由平台托管读取）与 <strong><code>execution: "client"</code></strong>（原视频始终留在你自己的存储或本地服务里，模型每次通过 <code>video_read_call</code> 点名索要某几秒的帧和音轨）。</p>
+<p>本文围绕虚构工作区 <code>VIDEO-TRIAGE-618</code>、录屏 <code>checkout-bug-618</code> 与缺陷单 <code>BUG-618</code>，拆解如何基于 <code>execution: "client"</code> 构建前端录屏 Bug 排查循环，把官方要求的四道契约、负载与状态链守卫做进 Vue 3 + TypeScript 离线工作台。<a href="https://github.com/openai/openai-python/tree/main/examples/responses/client_side_video_understanding">OpenAI Python SDK 客户端视频示例</a> · <a href="https://developers.openai.com/api/docs/guides/audio-understanding">OpenAI 音频理解文档</a> 文中所有录屏元数据、抽帧回执与缺陷单确认均在本地规则引擎运行，不向 OpenAI 发送真实请求，也不读取或提交 API 密钥。</p>
+<p><a href="/examples/gpt-6-3-astra-client-video-bug-triage/">打开 Vue 交互示例</a> · <a href="/examples/gpt-6-3-astra-client-video-bug-triage/source.zip">下载完整源码</a></p>
+<figure class="tech-figure"><img alt="手绘圆滚滚的青色小机器人坐在阳光木桌剪辑台前，举着黄铜放大镜和胶片剪刀检查发光看片台上的四帧高亮胶片，左侧木质带锁玻璃保险箱里封存着一卷未外传的胶片卷轴，右侧放着黄铜声学喇叭与橙色蜡封铜罐。" height="1024" src="/images/gpt-6-3-astra-client-video-bug-triage/cover.webp" width="1536"/><figcaption>图 1　客户端无上传视频排查隐喻：左侧上锁玻璃保险箱内的胶片卷轴象征execution: "client"下原始录屏留在本地存储，看片台上的四帧胶片对应video_read_call按区间与 FPS 精准抽帧，右侧黄铜声学喇叭代表按需抽取的 WAV/M4A 音轨片段。</figcaption></figure>
+<h2 id="section-1"><a class="headerlink" href="#section-1" title="为什么客户端无上传循环适合前端录屏排查"></a>为什么客户端无上传循环适合前端录屏排查</h2>
+<p>前几天我们在<a href="/2026/12/13/gpt-6-3-astra-multimodal-persistent-mode/">上一篇关于 GPT-6.3 Astra 的迁移拆解</a>里提到过，<code>gpt-6.3-astra</code> 原生支持音视频感知，但如果你要排查的是一段包含客户订单号、真实邮箱或内部运营看板的录屏，直接用 <code>execution: "server"</code> 把整段 MP4 通过 Files API（<code>purpose: "user_data"</code>）传上云端，往往会撞上数据合规或区域存储限制。</p>
+<p>把 <code>tools</code> 与 <code>input_video_reference</code> 同时设为 <code>execution: "client"</code> 之后，模型不再拿到整份原视频文件，而是走一套类似函数调用的按需读取循环：</p>
+<table>
+<thead>
+<tr>
+<th>对比维度</th>
+<th>托管读取 (<code>execution: "server"</code>)</th>
+<th>客户端无上传 (<code>execution: "client"</code>)</th>
+<th>工程选型约束</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>视频引用方式</td>
+<td>Files API 上传（<code>purpose: "user_data"</code>），传 <code>file_id</code></td>
+<td>保留在自有存储或本地服务，传应用自定 <code>video_id</code></td>
+<td><code>tools</code> 与 <code>input_video_reference</code> 的 <code>execution</code> 必须完全一致</td>
+</tr>
+<tr>
+<td>模型调用行为</td>
+<td>单次请求内在服务端自动读取并给出结果</td>
+<td>模型返回 <code>video_metadata_call</code> 或 <code>video_read_call</code>，应用抽帧后回传</td>
+<td>需在应用侧实现媒体元数据与片段抽取循环</td>
+</tr>
+<tr>
+<td>隐私与敏感区</td>
+<td>整份视频先上传至 OpenAI Files 存储</td>
+<td>仅按模型点名的时间窗裁剪并回传必要帧与短音轨</td>
+<td>可在回传前利用 <code>frames.crop</code> 仅截取报错弹窗区域</td>
+</tr>
+<tr>
+<td>传输与体积限制</td>
+<td>受 Files API 上传与服务端临时副本生命周期约束</td>
+<td>单图编码前 <code>&lt;= 50 MiB</code>、单音频 <code>&lt;= 50 MiB</code>、整请求 inline <code>&lt; 512 MiB</code></td>
+<td>多轮回放的历史帧与音频全部计入 512 MiB 与 64 MiB 音频上限</td>
+</tr>
+</tbody>
+</table>
+<p>实际排查一段 18 秒的结账页卡死录屏时，模型通常会先发一次元数据请求确认时长、分辨率与是否有音轨，我们返回 <code>video_metadata_call_output</code>（例如 <code>duration_seconds: 18</code>、<code>width: 1920</code>、<code>height: 1080</code>、<code>source_fps: 30</code>、<code>has_audio: true</code>）。接着模型发现第 1 秒到第 3 秒用户点击结算按钮后页面无响应，就会下发一个 <code>video_read_call</code>：<code>start_seconds: 1</code>、<code>end_seconds: 3</code>、<code>modalities: ["frames", "audio"]</code>、<code>frames: { fps: 2, size: { width: 768, height: 432 } }</code>、<code>compression: 0.05</code>。客户端只切出这 2 秒里的 4 帧和 2 秒 WAV 音轨，比整段 18 秒 30fps 视频省下了绝大部分 Token 和带宽。</p>
+<h2 id="section-2"><a class="headerlink" href="#section-2" title="客户端循环与四道必须守住的契约防线"></a>客户端循环与四道必须守住的契约防线</h2>
+<p>然而把 <code>video_read</code> 接进真实前端排障工具时，最容易出问题的恰恰是客户端自己拼出来的 <code>video_read_call_output</code> 和多轮状态链。对照 OpenAI 官方文档，我在示例网关层串联了四道发包前守卫：</p>
+<div class="tech-code"><div class="tech-code-label">Text</div><pre><code class="language-text">客户端视频排查请求 + video_read_call_output
+  ▼ [1] 模型与执行模式契约：
+  ├─ model ≠ "gpt-6.3-astra" ─▶ 拦截（仅 6.3 Astra 支持 video_read）
+  ├─ tools.execution ≠ input_video_reference.execution ─▶ 拦截
+  └─ client 缺 video_id，或 server 缺 file_id / purpose ≠ "user_data" ─▶ 拦截
+  ▼ [2] 客户端抽帧、裁剪、音轨与降级规范：
+  ├─ 帧时间戳未严格递增，或 &gt;= min(end_seconds, duration_seconds) ─▶ 越界拦截
+  ├─ frames.crop 超出源像素尺寸，或先缩放到 frames.size 再裁剪 ─▶ 拦截
+  ├─ 回放丢弃 compression 值、静音视频附带 audio、音频格式非 WAV/M4A 或 &lt; 12.5ms ─▶ 拦截
+  └─ 不可用媒体降级 output 缺失原 call_id / status:"completed"，或泄露路径/FFmpeg 报错 ─▶ 拦截
+  ▼ [3] 负载硬限、64 MiB 音频帽与状态链顺序：
+  ├─ 单图 &gt; 50 MiB / 单音频 &gt; 50 MiB / 全请求 inline（含历史回放）&gt;= 512 MiB ─▶ 拦截
+  ├─ 累计解码音频（含早期读取）&gt; 64 MiB (audio_too_large) ─▶ 拦截并指导摘要重启
+  ├─ background: true 混用 store: true 或 previous_response_id ─▶ 拦截
+  └─ store: false 漏 include: ["reasoning.encrypted_content"]，或 Compaction 前未回填 call_id ─▶ 拦截
+  ▼ [4] 成本与 272K 长上下文陡崖预警：
+  └─ 整单输入 &gt; 272,000 tokens 触发 Long 费率（$16/$60 per 1M）；Fast 档位 ×2；重复读取双倍计费
+</code></pre></div>
+<p>有三个细节在工程联调中最容易踩空。第一是 <strong><code>end_seconds</code> 为半开区间上界</strong>：文档要求帧时间戳从源视频起点按秒计算、严格递增，并<strong>停在 <code>end_seconds</code> 或视频总时长之前</strong>。当请求 <code>start_seconds: 1</code>、<code>end_seconds: 3</code>、<code>fps: 2</code> 时，合法帧是 <code>[1, 1.5, 2, 2.5]</code> 四帧，如果循环写成了 <code>&lt;= end_seconds</code> 把 <code>3.0</code> 也塞进去，就会直接越界报错。第二是 <strong><code>frames.crop</code> 的执行顺序与 <code>compression</code> 的语义</strong>：如果模型同时给了 <code>frames.crop</code> 和 <code>frames.size</code>，必须先在源视频像素坐标系（从左上角起算）完成裁剪，再缩放到 <code>frames.size</code>；而回放历史消息时必须保留响应里的 <code>compression</code>（例如 <code>0.05</code>），官方用它做上下文相似帧压缩，但它<strong>既不改变应返回的帧数，也不是 JPEG 压缩质量参数</strong>。第三是 <strong>静音视频与极短音频</strong>：当源录屏 <code>has_audio: false</code> 时，返回帧必须彻底省略 <code>audio</code> 字段；而有声录屏提取的 WAV/M4A 片段必须至少 <code>12.5 ms</code>，否则同样会触发解码失败。</p>
+<h2 id="section-3"><a class="headerlink" href="#section-3" title="最小可运行实现"></a>最小可运行实现</h2>
+<p>示例将抽帧采样器 <code>sampleClientFrames</code>、四道守卫预检 <code>auditVideoReadTurn</code>、一键推荐修复 <code>buildRecommendedFix</code>、脱敏 Responses API 载荷生成以及内存缺陷单草稿状态机全部收敛在 <code>demo/src/core.ts</code> 中，前端交互由 <code>demo/src/app.ts</code> 通过 Vue 3 响应式表单驱动。</p>
+<p>下面是抽帧半开区间采样与四道守卫中处理状态链与 64 MiB 音频上限的关键代码节选：</p>
+<div class="tech-code"><div class="tech-code-label">ts</div><pre><code class="language-ts"><span class="k">export</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">sampleClientFrames</span><span class="p">(</span>
+<span class="w">  </span><span class="nx">startSeconds</span><span class="o">:</span><span class="w"> </span><span class="kt">number</span><span class="p">,</span>
+<span class="w">  </span><span class="nx">endSeconds</span><span class="o">:</span><span class="w"> </span><span class="kt">number</span><span class="p">,</span>
+<span class="w">  </span><span class="nx">durationSeconds</span><span class="o">:</span><span class="w"> </span><span class="kt">number</span><span class="p">,</span>
+<span class="w">  </span><span class="nx">fps</span><span class="o">:</span><span class="w"> </span><span class="kt">number</span><span class="p">,</span>
+<span class="p">)</span><span class="o">:</span><span class="w"> </span><span class="kt">number</span><span class="p">[]</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">fps</span><span class="w"> </span><span class="o">&lt;=</span><span class="w"> </span><span class="mf">0</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nx">startSeconds</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="mf">0</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nx">durationSeconds</span><span class="w"> </span><span class="o">&lt;=</span><span class="w"> </span><span class="mf">0</span><span class="p">)</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="p">[]</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">upperBound</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">Math</span><span class="p">.</span><span class="nx">min</span><span class="p">(</span><span class="nx">endSeconds</span><span class="p">,</span><span class="w"> </span><span class="nx">durationSeconds</span><span class="p">)</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">upperBound</span><span class="w"> </span><span class="o">&lt;=</span><span class="w"> </span><span class="nx">startSeconds</span><span class="p">)</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="p">[]</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">step</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mf">1</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="nx">fps</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">result</span><span class="o">:</span><span class="w"> </span><span class="kt">number</span><span class="p">[]</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[]</span>
+<span class="w">  </span><span class="k">for</span><span class="w"> </span><span class="p">(</span><span class="kd">let</span><span class="w"> </span><span class="nx">i</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mf">0</span><span class="p">;</span><span class="w"> </span><span class="nx">i</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="mf">240</span><span class="p">;</span><span class="w"> </span><span class="nx">i</span><span class="w"> </span><span class="o">+=</span><span class="w"> </span><span class="mf">1</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="kd">const</span><span class="w"> </span><span class="nx">t</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">Number</span><span class="p">((</span><span class="nx">startSeconds</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="nx">i</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="nx">step</span><span class="p">).</span><span class="nx">toFixed</span><span class="p">(</span><span class="mf">4</span><span class="p">))</span>
+<span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">t</span><span class="w"> </span><span class="o">&gt;=</span><span class="w"> </span><span class="nx">upperBound</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="mf">1e-6</span><span class="p">)</span><span class="w"> </span><span class="k">break</span>
+<span class="w">    </span><span class="nx">result</span><span class="p">.</span><span class="nx">push</span><span class="p">(</span><span class="nx">t</span><span class="p">)</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="nx">result</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>在多轮排查的状态链与负载守卫部分，<code>auditVideoReadTurn</code> 会把全请求 inline 体积（含历史回放与 data URL 前缀）卡在严格小于 <code>512 MiB</code>，把累计解码音频卡在 <code>64 MiB</code> 以内，同时拦截 Background Mode 与 Compaction 的顺序冲突：</p>
+<div class="tech-code"><div class="tech-code-label">ts</div><pre><code class="language-ts"><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">input</span><span class="p">.</span><span class="nx">totalInlineMiB</span><span class="w"> </span><span class="o">&gt;=</span><span class="w"> </span><span class="nx">MAX_INLINE_REQUEST_MIB</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="nx">diagnostics</span><span class="p">.</span><span class="nx">push</span><span class="p">({</span>
+<span class="w">    </span><span class="nx">code</span><span class="o">:</span><span class="w"> </span><span class="s1">'inline_payload_exceeds_512mib'</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">guard</span><span class="o">:</span><span class="w"> </span><span class="s1">'payload_state'</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">severity</span><span class="o">:</span><span class="w"> </span><span class="s1">'blocker'</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">title</span><span class="o">:</span><span class="w"> </span><span class="sb">`请求 inline 媒体总量 </span><span class="si">${</span><span class="nx">input</span><span class="p">.</span><span class="nx">totalInlineMiB</span><span class="si">}</span><span class="sb"> MiB 达到/超过 512 MiB 硬限`</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">detail</span><span class="o">:</span><span class="w"> </span><span class="s1">'包含历史回放与 URL 前缀在内，单次请求所有 inline 图片与音频总和必须严格小于 512 MiB。'</span><span class="p">,</span>
+<span class="w">  </span><span class="p">})</span>
+<span class="p">}</span>
+<span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">input</span><span class="p">.</span><span class="nx">backgroundMode</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="p">(</span><span class="nx">input</span><span class="p">.</span><span class="nx">storeResponses</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nx">input</span><span class="p">.</span><span class="nx">previousResponseId</span><span class="p">.</span><span class="nx">trim</span><span class="p">()</span><span class="w"> </span><span class="o">!==</span><span class="w"> </span><span class="s1">''</span><span class="p">))</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="nx">diagnostics</span><span class="p">.</span><span class="nx">push</span><span class="p">({</span>
+<span class="w">    </span><span class="nx">code</span><span class="o">:</span><span class="w"> </span><span class="s1">'background_requires_stateless'</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">guard</span><span class="o">:</span><span class="w"> </span><span class="s1">'payload_state'</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">severity</span><span class="o">:</span><span class="w"> </span><span class="s1">'blocker'</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">title</span><span class="o">:</span><span class="w"> </span><span class="s1">'Background 模式强制要求 store: false 且省略 previous_response_id'</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">detail</span><span class="o">:</span><span class="w"> </span><span class="s1">'后台异步运行视频排查时必须把历史消息放入 input，不得携带 previous_response_id。'</span><span class="p">,</span>
+<span class="w">  </span><span class="p">})</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>此外，工作台还内建了本地缺陷单乐观锁流转：当且仅当 <code>auditVideoReadTurn</code> 的 <code>blockers</code> 为零时，才允许点击生成本地草稿 <code>TRIAGE-DRAFT-r&lt;rev&gt;-&lt;seq&gt;</code>；点击确认写入工单 <code>BUG-618</code> 时，<code>confirmBugTriageDraft</code> 会同时校验工作区标识 <code>VIDEO-TRIAGE-618</code> 与 <code>expectedRevision</code>，拦截过期修订号（<code>409 Conflict</code>）与跨工作区提交（<code>403 Forbidden</code>）。</p>
+<h2 id="section-4"><a class="headerlink" href="#section-4" title="失败处理与真实环境边界"></a>失败处理与真实环境边界</h2>
+<p>离线演示工作台使用本地规则引擎与固定数值估算验证客户端视频循环的协议边界，但在接入真实生产视频排查系统时，还需要在网关与媒体处理服务层补齐以下防线：</p>
+<table>
+<thead>
+<tr>
+<th>异常与风险场景</th>
+<th>演示工作台处理方式</th>
+<th>真实生产接入必须补齐的防线</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>不可用媒体降级泄漏内网信息</td>
+<td>拦截包含 <code>/Users/</code>、<code>ENOENT</code>、<code>ffmpeg</code>、<code>libav</code> 的降级 <code>output</code></td>
+<td>解码失败时仅向模型返回统一的“区间过长，建议缩小秒数”脱敏提示，保持 <code>status: "completed"</code></td>
+</tr>
+<tr>
+<td>累计解码音频触发 <code>audio_too_large</code></td>
+<td>超过 <code>64 MiB</code> 直接阻断并提示摘要重启路径</td>
+<td>服务端维护本轮及历史回放的解码音频字节账本，超限时自动总结前文并开启无 <code>previous_response_id</code> 新会话</td>
+</tr>
+<tr>
+<td>Compaction 压缩后丢失视频上下文</td>
+<td>存在待决 <code>call_id</code> 或压缩丢失引用且未补回时阻断</td>
+<td>先把所有挂起的 <code>video_read_call_output</code> 回填完毕再压缩；若压缩摘要裁掉了引用，在下一条消息重附 <code>input_video_reference</code></td>
+</tr>
+<tr>
+<td>272K 长上下文费率陡崖与重复读取</td>
+<td>按 4 帧 768×432 ≈ 1,616 tokens、2s 音频 40 tokens 估算，超 272K 切换 <code>\$16/\$60</code> 费率并提示重复读取双计费</td>
+<td>在客户端按 <code>[video_id, start, end, fps, crop]</code> 缓存已抽取结果；若整单逼近 272K 改用文字摘要重启，非交互式批处理关闭 <code>service_tier: "fast"</code></td>
+</tr>
+<tr>
+<td>真实视频解码器安全（CVE/恶意封装）</td>
+<td>使用内存元数据模拟 <code>checkout-bug-618</code>（18s 1080p）</td>
+<td>禁止直接用高权限进程跑 FFmpeg/PyAV 解析用户上传的未知视频，须放在无网隔离沙箱容器并限制单次解码内存与时长</td>
+</tr>
+</tbody>
+</table>
+<h2 id="section-5"><a class="headerlink" href="#section-5" title="验证成功与失败路径"></a>验证成功与失败路径</h2>
+<p>打开 Vue 交互工作台后，可以依次切换顶部的 6 组预设剧本核验放行、阻断与一键修复行为：</p>
+<ol>
+<li><strong>客户端无上传放行与官方 Token 对齐（剧本 1）</strong>：使用 <code>gpt-6.3-astra</code> 与 <code>execution: "client"</code>，按 <code>2 fps</code> 采样 <code>[1, 3)</code> 得到 <code>[1, 1.5, 2, 2.5]</code> 四帧 768×432 图片（1,616 image tokens）和 2 秒 WAV 音轨（40 input tokens），四道守卫全部放行。</li>
+<li><strong>协议、抽帧与静音降级拦截（剧本 2、3）</strong>：剧本 2 同时拦截误用 <code>gpt-6.2-astra</code>、<code>execution</code> 错配、含入终点 <code>3s</code> 的越界帧、先缩后裁与回放丢 <code>compression</code>；剧本 3 验证无音轨录屏强塞 <code>8 ms</code> MP3 的阻断，以及降级分支泄露本地路径和 <code>ffmpeg</code> 报错的拦截。</li>
+<li><strong>512/64 MiB 超限、状态链冲突与长上下文费率（剧本 4、5、6 与草稿确认）</strong>：剧本 4 拦截 <code>54 MiB</code> 单图、<code>524 MiB</code> inline 总量与 <code>72 MiB</code> 累计解码音频；剧本 5 拦截 <code>background: true</code> 混用 <code>store: true</code> / <code>previous_response_id</code> 与未回填 <code>call_id</code> 即发起 Compaction；剧本 6 展示 <code>274,000</code> 历史输入触发 Long 上下文费率陡崖与 <code>Fast 2×</code>（<code>\$32/\$120 per 1M</code>）及重复读取双计费预警。点击「一键应用推荐修复」可让任意阻断剧本转为放行，随后完成「生成本地缺陷单草稿」「确认采纳草稿（<code>rev 1 -&gt; rev 2</code>）」并验证「模拟过期修订号提交（<code>409 Conflict</code>）」。</li>
+</ol>
+<p>在 <code>demo/</code> 目录下运行以下命令可离线完成依赖安装、TypeScript 类型检查、12 项单元测试与生产构建（需要 Node.js 20+）：</p>
+<div class="tech-code"><div class="tech-code-label">sh</div><pre><code class="language-sh">npm<span class="w"> </span>ci<span class="w"> </span>--offline<span class="w"> </span>--ignore-scripts
+./node_modules/.bin/tsc<span class="w"> </span>--noEmit
+node<span class="w"> </span>build.mjs<span class="w"> </span>--test
+node<span class="w"> </span>build.mjs
+</code></pre></div>
+<h2 id="section-6"><a class="headerlink" href="#section-6" title="还可以怎么扩展"></a>还可以怎么扩展</h2>
+<p>把单段录屏的 <code>video_read</code> 客户端循环与四道守卫跑通之后，还有两条非常贴近前端研发流水的扩展方向：<strong>第一，在浏览器或桌面端 QA 工具里把 <code>frames.crop</code> 与 DOM 布局树坐标自动联动</strong>——用户圈选报错弹窗或某块表格区域后，前端把页面区域换算为录屏源像素坐标，只让模型在局部裁剪区域里高帧率排查动画闪烁与按钮禁用状态，进一步压低图像 Token 与敏感信息暴露面；<strong>第二，把 <code>client</code> 抽帧网关与自动化回归回放结合</strong>——让 Playwright 失败用例在 CI 里自动保留最后 10 秒录屏与控制台时间戳，先由轻量规则定位报错前 2 秒区间再交给 <code>gpt-6.3-astra</code> 抽帧归因，并把最终分析附在只读缺陷单草稿里等待工程师复核确认。</p>
+</div>
+<!-- copyright -->
+<div class="declare">
+<ul class="post-copyright">
+<li>
+<i class="ri-copyright-line"></i>
+<strong>Copyright： </strong>
+
+          Copyright is owned by the author. For commercial reprints, please contact the author for authorization. For non-commercial reprints, please indicate the source.
+
+        </li>
+</ul>
+</div>
+<footer class="article-footer">
+<div class="share-btn">
+<span class="share-sns share-outer">
+<i class="ri-share-forward-line"></i>
+        分享
+      </span>
+<div class="share-wrap">
+<i class="arrow"></i>
+<div class="share-icons">
+<a class="weibo share-sns" data-type="weibo" href="javascript:;">
+<i class="ri-weibo-fill"></i>
+</a>
+<a class="weixin share-sns wxFab" data-type="weixin" href="javascript:;">
+<i class="ri-wechat-fill"></i>
+</a>
+<a class="qq share-sns" data-type="qq" href="javascript:;">
+<i class="ri-qq-fill"></i>
+</a>
+<a class="douban share-sns" data-type="douban" href="javascript:;">
+<i class="ri-douban-line"></i>
+</a>
+<!-- <a class="qzone share-sns" href="javascript:;" data-type="qzone">
+            <i class="icon icon-qzone"></i>
+          </a> -->
+<a class="facebook share-sns" data-type="facebook" href="javascript:;">
+<i class="ri-facebook-circle-fill"></i>
+</a>
+<a class="twitter share-sns" data-type="twitter" href="javascript:;">
+<i class="ri-twitter-fill"></i>
+</a>
+<a class="google share-sns" data-type="google" href="javascript:;">
+<i class="ri-google-fill"></i>
+</a>
+</div>
+</div>
+</div>
+<div class="wx-share-modal">
+<a class="modal-close" href="javascript:;"><i class="ri-close-circle-line"></i></a>
+<p>扫一扫，分享到微信</p>
+<div class="wx-qrcode">
+<img alt="微信分享二维码" src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&amp;data=https%3A%2F%2Fmengfeng.github.io%2F2026%2F12%2F18%2Fgpt-6-3-astra-client-video-bug-triage%2F"/>
+</div>
+</div>
+<div id="share-mask"></div>
+<ul class="article-tag-list" itemprop="keywords"><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Agent/" rel="tag">Agent</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/GPT-6.3/" rel="tag">GPT-6.3</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Responses-API/" rel="tag">Responses API</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Vue/" rel="tag">Vue</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/TypeScript/" rel="tag">TypeScript</a></li></ul>
+</footer>
+</div>
+<nav class="article-nav">
+<a class="article-nav-link" href="/2026/12/17/remote-mcp-connector-approval-pinning-guard/">
+<strong class="article-nav-caption">下一篇</strong>
+<div class="article-nav-title">直接把远程 MCP 接进模型 API，为什么会踩审批、凭据与定义漂移坑？拆解 OpenAI 与 Claude 远端 MCP 连接器守卫</div>
+</a>
+</nav>
+<link href="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.js"></script>
+<script src="https://cdn.staticfile.org/blueimp-md5/2.19.0/js/md5.min.js"></script>
+</article>
+</section>
+<footer class="footer">
+<div class="outer">
+<ul>
+<li>
+        Copyrights ©
+        2022-2026
+        <i class="ri-heart-fill heart_icon"></i> alan_mf
+      </li>
+</ul>
+<ul>
+<li>
+</li>
+</ul>
+<ul>
+<li>
+<span aria-label="全站访问统计" class="site-stats" role="group">
+<span class="site-stat"><i aria-hidden="true" class="ri-user-3-fill"></i><span class="site-stat-label">全站访客</span><span class="site-stat-value" id="busuanzi_value_site_uv">—</span></span>
+<span class="site-stat"><i aria-hidden="true" class="ri-eye-fill"></i><span class="site-stat-label">累计浏览</span><span class="site-stat-value" id="busuanzi_value_site_pv">—</span></span>
+<span class="site-stats-status" role="status">统计加载中…</span>
+</span>
+</li>
+</ul>
+<ul>
+</ul>
+<ul>
+</ul>
+<ul>
+<li>
+<!-- cnzz统计 -->
+<script src="https://s9.cnzz.com/z_stat.php?id=1278069914&amp;web_id=1278069914" type="text/javascript"></script>
+</li>
+</ul>
+</div>
+</footer>
+</main>
+<div class="float_btns">
+<div class="totop" id="totop">
+<i class="ri-arrow-up-line"></i>
+</div>
+<div class="todark" id="todark">
+<i class="ri-moon-line"></i>
+</div>
+</div>
+<aside class="sidebar on">
+<button aria-label="切换导航菜单" class="navbar-toggle"></button>
+<nav class="navbar">
+<div class="logo">
+<a href="/"><img alt="艺术码畜" src="/images/ayer-side.svg"/></a>
+</div>
+<ul class="nav nav-main">
+<li class="nav-item">
+<a class="nav-item-link" href="/">主页</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/archives">归档</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/categories">分类</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags">标签</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags/%E6%97%85%E8%A1%8C/">旅行</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="https://www.zcool.com.cn/u/21686563" rel="noopener" target="_blank">摄影</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/friends">友链</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/about">关于我</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/player">播放器</a>
+</li>
+</ul>
+</nav>
+<nav class="navbar navbar-bottom">
+<ul class="nav">
+<li class="nav-item">
+<button aria-label="搜索文章" class="nav-item-link nav-item-search" title="搜索文章" type="button">
+<i aria-hidden="true" class="ri-search-line"></i>
+</button>
+<a class="nav-item-link" href="/atom.xml" target="_blank" title="RSS Feed">
+<i class="ri-rss-line"></i>
+</a>
+</li>
+</ul>
+</nav>
+<div class="search-form-wrap">
+<div class="local-search local-search-plugin">
+<input aria-label="搜索文章" class="local-search-input" id="local-search-input" placeholder="搜索文章..." type="search"/>
+<div class="local-search-result" id="local-search-result"></div>
+</div>
+</div>
+</aside>
+<div id="mask"></div>
+<!-- #reward -->
+<div id="reward">
+<span class="close"><i class="ri-close-line"></i></span>
+<p class="reward-p"><i class="ri-cup-line"></i>请我喝杯咖啡吧~</p>
+<div class="reward-box">
+<div class="reward-item">
+<img alt="支付宝收款码" class="reward-img" src="/images/zfb.jpeg"/>
+<span class="reward-type">支付宝</span>
+</div>
+<div class="reward-item">
+<img alt="微信收款码" class="reward-img" src="/images/wx.jpeg"/>
+<span class="reward-type">微信</span>
+</div>
+</div>
+</div>
+<script src="/js/jquery-3.6.0.min.js"></script>
+<script src="/js/lazyload.min.js"></script>
+<!-- Tocbot -->
+<script src="/js/tocbot.min.js"></script>
+<script>
+  tocbot.init({
+    tocSelector: ".tocbot",
+    contentSelector: ".article-entry",
+    headingSelector: "h1, h2, h3, h4, h5, h6",
+    hasInnerContainers: true,
+    scrollSmooth: true,
+    scrollContainer: "main",
+    positionFixedSelector: ".tocbot",
+    positionFixedClass: "is-position-fixed",
+    fixedSidebarOffset: "auto",
+  });
+</script>
+<script src="/dist/main.js"></script>
+<!-- ImageViewer -->
+<!-- Root element of PhotoSwipe. Must have class pswp. -->
+<div aria-hidden="true" class="pswp" role="dialog" tabindex="-1">
+<!-- Background of PhotoSwipe.
+         It's a separate element as animating opacity is faster than rgba(). -->
+<div class="pswp__bg"></div>
+<!-- Slides wrapper with overflow:hidden. -->
+<div class="pswp__scroll-wrap">
+<!-- Container that holds slides.
+            PhotoSwipe keeps only 3 of them in the DOM to save memory.
+            Don't modify these 3 pswp__item elements, data is added later on. -->
+<div class="pswp__container">
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+</div>
+<!-- Default (PhotoSwipeUI_Default) interface on top of sliding area. Can be changed. -->
+<div class="pswp__ui pswp__ui--hidden">
+<div class="pswp__top-bar">
+<!--  Controls are self-explanatory. Order can be changed. -->
+<div class="pswp__counter"></div>
+<button class="pswp__button pswp__button--close" title="Close (Esc)"></button>
+<button class="pswp__button pswp__button--share" style="display:none" title="Share"></button>
+<button class="pswp__button pswp__button--fs" title="Toggle fullscreen"></button>
+<button class="pswp__button pswp__button--zoom" title="Zoom in/out"></button>
+<!-- Preloader demo http://codepen.io/dimsemenov/pen/yyBWoR -->
+<!-- element will get class pswp__preloader--active when preloader is running -->
+<div class="pswp__preloader">
+<div class="pswp__preloader__icn">
+<div class="pswp__preloader__cut">
+<div class="pswp__preloader__donut"></div>
+</div>
+</div>
+</div>
+</div>
+<div class="pswp__share-modal pswp__share-modal--hidden pswp__single-tap">
+<div class="pswp__share-tooltip"></div>
+</div>
+<button class="pswp__button pswp__button--arrow--left" title="Previous (arrow left)">
+</button>
+<button class="pswp__button pswp__button--arrow--right" title="Next (arrow right)">
+</button>
+<div class="pswp__caption">
+<div class="pswp__caption__center"></div>
+</div>
+</div>
+</div>
+</div>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.css" rel="stylesheet"/>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/default-skin/default-skin.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.js"></script>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe-ui-default.min.js"></script>
+<script>
+    function viewer_init() {
+        let pswpElement = document.querySelectorAll('.pswp')[0];
+        let $imgArr = document.querySelectorAll(('.article-entry img:not(.reward-img)'))
+
+        $imgArr.forEach(($em, i) => {
+            $em.onclick = () => {
+                // slider展开状态
+                // todo: 这样不好，后面改成状态
+                if (document.querySelector('.left-col.show')) return
+                let items = []
+                $imgArr.forEach(($em2, i2) => {
+                    let img = $em2.getAttribute('data-idx', i2)
+                    let src = $em2.getAttribute('data-target') || $em2.getAttribute('src')
+                    let title = $em2.getAttribute('alt')
+                    // 获得原图尺寸
+                    const image = new Image()
+                    image.src = src
+                    items.push({
+                        src: src,
+                        w: image.width || $em2.width,
+                        h: image.height || $em2.height,
+                        title: title
+                    })
+                })
+                var gallery = new PhotoSwipe(pswpElement, PhotoSwipeUI_Default, items, {
+                    index: parseInt(i)
+                });
+                gallery.init()
+            }
+        })
+    }
+    viewer_init()
+</script>
+<!-- MathJax -->
+<!-- Katex -->
+<!-- busuanzi  -->
+<script src="/js/busuanzi-2.3.pure.min.js"></script>
+<!-- ClickLove -->
+<!-- ClickBoom1 -->
+<script src="https://cdn.staticfile.org/animejs/3.2.1/anime.min.js"></script>
+<script src="/js/clickBoom1.js"></script>
+<!-- ClickBoom2 -->
+<!-- CodeCopy -->
+<link href="/css/clipboard.css" rel="stylesheet">
+<script src="https://cdn.staticfile.org/clipboard.js/2.0.10/clipboard.min.js"></script>
+<script>
+  function wait(callback, seconds) {
+    var timelag = null;
+    timelag = window.setTimeout(callback, seconds);
+  }
+  !function (e, t, a) {
+    var initCopyCode = function(){
+      var copyHtml = '';
+      copyHtml += '<button class="btn-copy" data-clipboard-snippet="">';
+      copyHtml += '<i class="ri-file-copy-2-line"></i><span>COPY</span>';
+      copyHtml += '</button>';
+      $(".highlight .code pre").before(copyHtml);
+      $(".article pre code").before(copyHtml);
+      var clipboard = new ClipboardJS('.btn-copy', {
+        target: function(trigger) {
+          return trigger.nextElementSibling;
+        }
+      });
+      clipboard.on('success', function(e) {
+        let $btn = $(e.trigger);
+        $btn.addClass('copied');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-checkbox-circle-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPIED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-checkbox-circle-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+      clipboard.on('error', function(e) {
+        e.clearSelection();
+        let $btn = $(e.trigger);
+        $btn.addClass('copy-failed');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-time-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPY FAILED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-time-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+    }
+    initCopyCode();
+  }(window, document);
+</script>
+<!-- CanvasBackground -->
+<script>
+  if (window.mermaid) {
+    mermaid.initialize({ theme: "forest" });
+  }
+</script>
+<style>
+    #music {
+        position: fixed;
+        right: 15px;
+        bottom: 0;
+        z-index: 998;
+    }
+</style>
+</link></div>
+</body>
+</html>

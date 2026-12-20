@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>对 AI 泡沫的理解和认知 | 艺术码畜</title>
+<meta content="hexo-theme-ayer" name="generator"/>
+<link href="/favicon.ico" rel="shortcut icon"/>
+<link href="/dist/main.css" rel="stylesheet"/>
+<link href="/css/fonts/remixicon.css" rel="stylesheet"/>
+<link href="/css/custom.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/pace/1.2.4/pace.min.js"></script>
+<!-- Global site tag (gtag.js) - Google Analytics -->
+<script async="" src="https://www.googletagmanager.com/gtag/js?id=G-G16F14RTRN"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-G16F14RTRN');
+</script>
+<script>
+var _hmt = _hmt || [];
+(function() {
+	var hm = document.createElement("script");
+	hm.src = "https://hm.baidu.com/hm.js?f5e6c5b5d28b6bff1c9eb1fcf7f6862b";
+	var s = document.getElementsByTagName("script")[0];
+	s.parentNode.insertBefore(hm, s);
+})();
+</script>
+<!-- mermaid -->
+<link href="/atom.xml" rel="alternate" title="艺术码畜" type="application/atom+xml"/>
+<meta content="拆解 AI 技术红利与资本泡沫的双层结构，结合 IMF、Stanford、Anthropic 与 WEF 公开研究数据，分析 CapEx 挤出、初级岗位挤压与“增强悖论”如何同时制造泡沫争议与招聘体感变冷，并附离线 Vue 3 + TypeScript 推演工作台。" name="description"/><link href="https://mengfeng.github.io/2026/12/20/understanding-ai-bubble-hiring-unemployment/" rel="canonical"/><meta content="对 AI 泡沫的理解和认知" property="og:title"/><meta content="拆解 AI 技术红利与资本泡沫的双层结构，结合 IMF、Stanford、Anthropic 与 WEF 公开研究数据，分析 CapEx 挤出、初级岗位挤压与“增强悖论”如何同时制造泡沫争议与招聘体感变冷，并附离线 Vue 3 + TypeScript 推演工作台。" property="og:description"/><meta content="https://mengfeng.github.io/2026/12/20/understanding-ai-bubble-hiring-unemployment/" property="og:url"/><link href="/css/article-tech.css" rel="stylesheet"/><meta content="https://mengfeng.github.io/images/understanding-ai-bubble-hiring-unemployment/cover.webp" property="og:image"/></head>
+<body class="agent-tech">
+<div id="app">
+<canvas class="fireworks"></canvas>
+<style>
+        .fireworks {
+          position: fixed;
+          left: 0;
+          top: 0;
+          z-index: 99999;
+          pointer-events: none;
+        }
+      </style>
+<main class="content on">
+<section class="outer">
+<article class="article article-type-post" data-scroll-reveal="" id="post-2026-12-20-understanding-ai-bubble-hiring-unemployment" itemprop="blogPost" itemscope="">
+<div class="article-inner">
+<header class="article-header">
+<h1 class="article-title sea-center" itemprop="name" style="border-left:0">对 AI 泡沫的理解和认知</h1>
+</header>
+<div class="article-meta"><a class="article-date" href="/2026/12/20/understanding-ai-bubble-hiring-unemployment/"><time datetime="2026-12-20T01:19:13.094766Z" itemprop="datePublished">2026-12-20</time></a><div class="article-category"><a class="article-category-link" href="/categories/AI-Agent/">AI Agent</a></div></div>
+<div class="tocbot"></div>
+<div class="article-entry" itemprop="articleBody"><p>如果你这阵子同时刷科技新闻和招聘软件，很容易产生一种强烈的撕裂感：一边是动辄数百亿上千亿美元的数据中心投资、模型版本接连刷新榜单，资本市场每天都在争论“AI 泡沫什么时候破”；另一边却是不少团队冻结了社招和校招 HC、应届生投递石沉大海，甚至连老员工也担心自己会不会成为下一批“被 AI 替代”的对象。</p>
+<p>很多人习惯把这两件事二选一：要么认定 AI 只是炒作，迟早一地鸡毛；要么认定 AI 即将横扫所有岗位，人类全面失业。但如果把公开研究数据摊在桌面上逐层拆开，你会发现这两组看似矛盾的现象其实是同一枚硬币的两面——<strong>底层技术是真的，基础设施的资本投入节奏却明显跑在了软件变现前面；宏观上还没有出现全面的 AI 失业潮，但招聘的“第一级台阶”正在被实打实地压缩</strong>。</p>
+<p>这篇文章结合 IMF、Sequoia Capital、Stanford Digital Economy Lab、Anthropic Economic Index 与 WEF 的公开报告，聊聊我对当前 AI 泡沫以及“招聘与失业关系”的理解，并附带一个完全离线的 Vue 3 + TypeScript 推演工作台，帮你把资本回收账簿和岗位传导机制分开看清楚。文中的所有推演指数与预设数值均为教学演示假设，不构成任何投资建议或对具体企业就业数据的预测；公开研究引用均已标注原始链接。</p>
+<p><a href="/examples/understanding-ai-bubble-hiring-unemployment/">打开 Vue 推演工作台</a> · <a href="/examples/understanding-ai-bubble-hiring-unemployment/source.zip">下载完整源码</a></p>
+<figure class="tech-figure"><img alt="手绘圆滚滚的青色小机器人站在阳光木桌上的黄铜天平旁，天平左侧托着映出微缩塔楼的透明肥皂泡与沉重铜砝码，右侧托着实心木齿轮与打开的蓝图本，工作室右侧靠着一架底部留出较高空档的小木梯，旁放木工刨与新木料。" height="1024" src="/images/understanding-ai-bubble-hiring-unemployment/cover.webp" width="1536"/><figcaption>图 1　技术价值、资本泡沫与就业入口的隐喻：左盘映出塔楼的肥皂泡和铜砝码象征超前投入的算力估值与杠杆压力，右盘实心木齿轮与蓝图本代表真实落地的生产力工具，右侧底部留空的小木梯和待加工的新木料则对应正在抬高的初级岗位入口与重新搭建培养梯子的挑战。</figcaption></figure>
+<h2 id="section-1"><a class="headerlink" href="#section-1" title="为什么说“技术是真的”和“存在泡沫”并不矛盾"></a>为什么说“技术是真的”和“存在泡沫”并不矛盾</h2>
+<p>讨论 AI 泡沫时，最容易犯的错误是把<strong>技术泡沫</strong>和<strong>资本估值泡沫</strong>混为一谈。2000 年的互联网泡沫破灭了大量缺乏现金流的网站，但光缆铺好了、协议标准沉淀下来了，才有了后面二十年的移动互联网与云原生繁荣。今天的 AI 处于非常相似的双层结构：模型在写代码、多模态理解、客服分流与检索总结上的能力提升是确凿无疑的，但<strong>硬件折旧是刚性且前置的，终端企业客户的软件付费与流程改造却是渐进且滞后的</strong>。</p>
+<table>
+<thead>
+<tr>
+<th>观察维度</th>
+<th>公开数据或研究框架</th>
+<th>对“泡沫争议”的真实含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>金融稳定与债务杠杆</td>
+<td>IMF 2026 年 10 月《全球金融稳定报告》指出，大型云厂商（hyperscalers）占全球投资级公司债发行比重从 2024 年不足 1% 升至 2026 年约 10%，并将 AI 资产价格回调列为三大短期金融稳定风险之一。<a href="https://www.imf.org/en/publications/gfsr">IMF GFSR</a></td>
+<td>早期的算力扩张主要靠科技巨头自有现金流，如今越来越多地转向公司债与“循环融资”；一旦终端变现低于预期，估值回调与信贷收紧会互相放大</td>
+</tr>
+<tr>
+<td>基础设施回收缺口</td>
+<td>Sequoia Capital 曾提出经典的“$600B 问题”回报框架，指出要把 GPU 硬件、电力/数据中心配套成本以及终端软件毛利算进去，生态需要数倍于硬件开支的终端年化收入才能打平资本回报。<a href="https://www.sequoiacap.com/article/ais-600b-question/">Sequoia Capital</a></td>
+<td>算力军备竞赛中的每一台服务器都要在 3–5 年内计提折旧；问题不在于 AI 能不能赚钱，而在于它能不能在资产过时前赚回足够多的钱</td>
+</tr>
+<tr>
+<td>企业落地与收益节奏</td>
+<td>Anthropic Economic Index 的“实测暴露度”分析提示，模型理论能力与企业实际重构流程的覆盖率之间仍存在巨大落差（capability overhang）。<a href="https://www.anthropic.com/economic-index">Anthropic Economic Index</a></td>
+<td>Demo 惊艳不等于采购立项，采购立项不等于全员提效增收；这种时间差就是资本泡沫最容易堆积的温床</td>
+</tr>
+</tbody>
+</table>
+<p>所以我更倾向于把现阶段的 AI 泡沫理解为**“前置资本开支与债务杠杆驱动的兑现时间差泡沫”**。它不一定会把技术打回原形，但非常容易在未来一两年里逼迫市场从“谁买卡多谁估值高”切换到“谁能用真金白银覆盖折旧和毛利”。</p>
+<h2 id="section-2"><a class="headerlink" href="#section-2" title="招聘变冷与失业之间，到底隔着哪四层错位"></a>招聘变冷与失业之间，到底隔着哪四层错位</h2>
+<p>理清了资本账簿，再看大家最焦虑的招聘与失业问题，就能明白为什么新闻里一边说“经济没崩、整体失业率没飙升”，身边的求职者却觉得“比前几年难找太多”。这两者并不冲突，因为资本支出向就业市场的传导隔着四层明显错位：</p>
+<div class="tech-code"><div class="tech-code-label">Text</div><pre><code class="language-text">算力与基础设施 CapEx 急速膨胀（折旧前置、部分举债）
+  ▼ [1] 预算挤出效应：财务收紧非核心人力 OpEx，优先保算力投入
+  ▼ [2] 招聘冻结 ≠ 大规模裁员：不轻易裁掉核心资深骨干，但停招/少招新坑位
+  ▼ [3] 初级岗位挤压（煤矿金丝雀）：AI 先吸收写样板代码、客服初审与资料汇总任务
+  ▼ [4] 增强悖论与需求弹性分流：
+        ├─ 需求弹性高（做新业务/拓边界）─▶ 岗位数稳中有升，要求向系统判断与编排迁移
+        └─ 需求弹性低（存量固定业务）─▶ 单人产效提高导致团队缩编，甚至出现“AI-washing”
+</code></pre></div>
+<p><strong>第一层是“预算挤出”</strong>。企业的总预算池不是无限的。当一家公司每年把巨额现金流砸进 GPU 租赁、模型 API 账单和数据中心建设时，管理层最立竿见影的平衡手段就是压缩人力运营支出（OpEx）。很多时候，岗位消失不是因为 AI 已经能百分之百替你干活，而是因为算力账单先吃掉了原本用来扩招的预算。</p>
+<p><strong>第二层是“少招不等于大裁”</strong>。Stanford Digital Economy Lab 在论文 <em>Canaries in the Coal Mine?</em> 中追踪了高频 ADP 薪资数据，给出了非常关键的实证观察：从整个经济体看，并没有出现全面的 AI 失业浪潮；但聚焦到 AI 高暴露职业（如软件开发、基础客服）中，<strong>22–25 岁年轻从业者的相对就业水平比低暴露对照组低约 19%</strong>，而同职业的资深员工几乎没有出现下滑，且调整主要发生在<strong>减少招聘而非大规模裁员</strong>，也更多体现在人数变化而非降薪。<a href="https://digitaleconomy.stanford.edu/">Stanford Digital Economy Lab</a> 这解释了为什么在职资深开发者体感还能稳住，而应届生和转行新人却觉得门快关上了。</p>
+<p><strong>第三层是“增强悖论”与能力落差</strong>。Anthropic Economic Index 对真实交互的统计显示，增强协作（约 52%–57%）与直接自动化（约 43%–48%）长期并存，同时初级岗位的入职速率在高暴露行业出现降温信号。<a href="https://www.anthropic.com/economic-index">Anthropic Economic Index</a> 对企业来说，给一位资深工程师配上顺手的编码 Agent，往往比新招两名初级开发更省沟通与返工成本。这种微观理性的叠加，会在宏观上把原本用来培养新人的“第一级梯子”抽掉。</p>
+<p><strong>第四层是“总量净增”与“微观断层”的时差</strong>。WEF《2025 年未来就业报告》预计 2025–2030 年间全球将有约 9,200 万个岗位被替代，同时创造约 1.7 亿个新岗位（净增约 7,800 万），但也有 41% 的企业预计因 AI 自动化缩减相关人员。<a href="https://www.weforum.org/publications/the-future-of-jobs-report-2025/">WEF Future of Jobs 2025</a> 总量上是乐观的，但<strong>被替代的岗位和新增的岗位往往不是同一批人、也不是同一个时间点</strong>。更值得注意的是，市场上还混杂着不少“AI-washing”——实际 AI 任务覆盖率还不高，公司却借着“全面 AI 转型”的体面叙事掩盖传统业务减速与财务降本。</p>
+<h2 id="section-3"><a class="headerlink" href="#section-3" title="用最小离线模型把“资本账簿”和“岗位传导”连起来"></a>用最小离线模型把“资本账簿”和“岗位传导”连起来</h2>
+<p>为了把上述逻辑变成可以亲手拧参数验证的直觉，我写了一个纯离线的 Vue 3 + TypeScript 推演工作台（工作区 <code>CYCLE-LAB-620</code>、复盘笔记 <code>NOTE-620</code>）。在代码实现里，我特意把模型分成三段：<strong>先用 <code>validateCycleInput</code> 拦截违背常识的口径（避免毛利率为 0、折旧年限为负或自动化+增强超过 100% 算出伪结论）</strong>，再算简化的折旧回收门槛，最后拆开招聘冻结、初级挤压和裁员风险三条独立通道：</p>
+<div class="tech-code"><div class="tech-code-label">ts</div><pre><code class="language-ts"><span class="kd">const</span><span class="w"> </span><span class="nx">annualDepreciationB</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">round1</span><span class="p">(</span><span class="nx">input</span><span class="p">.</span><span class="nx">annualCapexB</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="nx">input</span><span class="p">.</span><span class="nx">depreciationYears</span><span class="p">)</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">requiredRevenueB</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">round1</span><span class="p">((</span><span class="nx">annualDepreciationB</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mf">2</span><span class="p">)</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="p">(</span><span class="nx">input</span><span class="p">.</span><span class="nx">endUserGrossMarginPct</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="mf">100</span><span class="p">))</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">revenueCoveragePct</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">requiredRevenueB</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mf">0</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="nx">round1</span><span class="p">((</span><span class="nx">input</span><span class="p">.</span><span class="nx">actualAiRevenueB</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="nx">requiredRevenueB</span><span class="p">)</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mf">100</span><span class="p">)</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="mf">0</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">regime</span><span class="o">:</span><span class="w"> </span><span class="kt">CapitalRegime</span><span class="w"> </span><span class="o">=</span>
+<span class="w">  </span><span class="nx">revenueCoveragePct</span><span class="w"> </span><span class="o">&gt;=</span><span class="w"> </span><span class="mf">80</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="s1">'healthy'</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="nx">revenueCoveragePct</span><span class="w"> </span><span class="o">&gt;=</span><span class="w"> </span><span class="mf">45</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="s1">'stretched'</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="s1">'bubble_risk'</span>
+
+<span class="kd">const</span><span class="w"> </span><span class="nx">hiringFreezeIndex</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">Math</span><span class="p">.</span><span class="nx">round</span><span class="p">(</span>
+<span class="w">  </span><span class="nx">clamp</span><span class="p">(</span><span class="nx">input</span><span class="p">.</span><span class="nx">capexCrowdOutPct</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mf">0.75</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="p">(</span><span class="nx">input</span><span class="p">.</span><span class="nx">seniorLeverageMultiplier</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="mf">1</span><span class="p">)</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mf">16</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="nx">input</span><span class="p">.</span><span class="nx">demandElasticity</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mf">18</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="mf">12</span><span class="p">,</span><span class="w"> </span><span class="mf">0</span><span class="p">,</span><span class="w"> </span><span class="mf">100</span><span class="p">),</span>
+<span class="p">)</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">pipelineBreakWarning</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">input</span><span class="p">.</span><span class="nx">juniorFreezeYears</span><span class="w"> </span><span class="o">&gt;=</span><span class="w"> </span><span class="mf">3</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nx">entryLevelSqueezeIndex</span><span class="w"> </span><span class="o">&gt;=</span><span class="w"> </span><span class="mf">50</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">aiWashingWarning</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">input</span><span class="p">.</span><span class="nx">observedTaskCoveragePct</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="mf">25</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nx">input</span><span class="p">.</span><span class="nx">claimedAiLayoffPct</span><span class="w"> </span><span class="o">&gt;=</span><span class="w"> </span><span class="mf">15</span>
+</code></pre></div>
+<p>这里的 <code>requiredRevenueB</code> 故意采用简化口径（年化折旧 × 2 除以终端毛利率，近似计入电力、机房与渠道分成），用来直观演示“为什么折旧越快、毛利越薄，泡沫风险区越容易亮红灯”。同时，保存复盘笔记草稿时加入了基于 <code>workspaceId</code> 和 <code>revision</code> 的乐观锁校验，只有参数合法且修订号一致才能写入本地内存记录，阻断过期覆盖（<code>409 Conflict</code>）和跨工作区写入（<code>403 Forbidden</code>）。</p>
+<h2 id="section-4"><a class="headerlink" href="#section-4" title="泡沫出清期，哪些误判最容易让人踩坑"></a>泡沫出清期，哪些误判最容易让人踩坑</h2>
+<p>把公开数据和演示模型对照来看，有几类常见误判值得工程师和管理者刻意警惕：</p>
+<table>
+<thead>
+<tr>
+<th>常见误判</th>
+<th>真实约束或反例</th>
+<th>更清醒的判断方式</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>“泡沫一破，AI 就不行了”</td>
+<td>估值回调只淘汰讲故事不盈利的杠杆玩家，不会撤销模型能力本身</td>
+<td>把“资产价格周期”和“技术渗透曲线”拆成两条线观察</td>
+</tr>
+<tr>
+<td>“招聘冷就是大规模 AI 裁员潮”</td>
+<td>Stanford 数据显示高暴露职业主要通过少招年轻人而非大裁老员工来调整</td>
+<td>分开看净招聘速率、离职/裁员率与按年资拆分的岗位结构</td>
+</tr>
+<tr>
+<td>“所有打着 AI 旗号的裁员都是替代”</td>
+<td>实际任务覆盖率低却高比例缩编，往往叠加了财务紧缩与 CapEx 挤出</td>
+<td>同时核查业务增速、资本开支占比与 AI 真实落地覆盖率</td>
+</tr>
+<tr>
+<td>“永远只留资深带 Agent 最划算”</td>
+<td>连续多年冻结初级培养会导致 3–5 年后无人承接复杂系统设计与排障</td>
+<td>把初级岗从“纯写样板代码”升级为“验证、测试与小边界模块训练位”</td>
+</tr>
+</tbody>
+</table>
+<p>需要特别说明，文中的离线工作台只是教学级推演工具，它<strong>不包含</strong>利率路径变化、各国劳动力保护法规差异、宏观财政刺激、行业并购以及具体公司的真实财报明细。使用它来建立因果直觉可以，切忌把 0–100 的演示指数当成真实预测百分比。</p>
+<h2 id="section-5"><a class="headerlink" href="#section-5" title="交互验证与离线测试"></a>交互验证与离线测试</h2>
+<p>打开 Vue 推演工作台后，可以切换 6 组预设剧本验证不同周期组合：</p>
+<ol>
+<li><strong>混合态基线与软着陆（剧本 1、2）</strong>：剧本 1 资本落入 <code>stretched</code>，初级挤压高于裁员风险；剧本 2 为高覆盖率与高弹性，<code>healthy</code> 且零预警。</li>
+<li><strong>杠杆急刹、人才断梯与 AI-washing（剧本 3、4、5）</strong>：剧本 3 触发 <code>bubble_risk</code> 与债务杠杆回调预警；剧本 4 冻结初级 4 年触发 <code>talent_pipeline_break</code>；剧本 5 低覆盖（18%）配高宣称裁员（22%），命中 <code>ai_washing_detected</code>。</li>
+<li><strong>非法口径阻断与草稿流转（剧本 6）</strong>：剧本 6 输入负 CapEx、零折旧年限与超 100% 任务拆分，返回 <code>blocked</code> 并阻断保存草稿。点击「恢复合法基线」后再测试暂存、确认写入（<code>rev 1 -&gt; rev 2</code>）与过期提交拦截（<code>409</code>）。</li>
+</ol>
+<p>在 <code>demo/</code> 目录下运行以下离线命令可完成依赖安装、TypeScript 类型检查、12 项单元测试与构建（需要 Node.js 20+）：</p>
+<div class="tech-code"><div class="tech-code-label">sh</div><pre><code class="language-sh">npm<span class="w"> </span>ci<span class="w"> </span>--offline<span class="w"> </span>--ignore-scripts
+./node_modules/.bin/tsc<span class="w"> </span>--noEmit
+node<span class="w"> </span>build.mjs<span class="w"> </span>--test
+node<span class="w"> </span>build.mjs
+</code></pre></div>
+<h2 id="section-6"><a class="headerlink" href="#section-6" title="面对当前周期，工程师与团队的可执行策略"></a>面对当前周期，工程师与团队的可执行策略</h2>
+<p>面对当前周期，有两条最朴素的建议：<strong>第一，对个人而言，别把护城河押在“手写常规代码”上，而要向“定义边界、核验结果、掌控业务与失败恢复”迁移</strong>。样板代码越便宜，能看穿歧义、守住一致性、在故障时做取舍兜底的人就越稀缺；把 AI 当成可验证的协作工具，而不是黑盒许愿机。</p>
+<p><strong>第二，对团队负责人而言，不要因为眼前预算压力把新人培养梯子拆光</strong>。短期少招初级能让报表好看，但三年后仍需要有人接手架构演进与复杂事故复盘。更稳妥的做法是把初级岗从“重复写 CRUD”重构成“在 AI 辅助下补全边界测试、做小范围模块改造并接受 Code Review”，既守住质量，也留住造血能力。泡沫总会挤干水分，最后留下的是算得清账簿、经得起验证的工程体系。</p>
+</div>
+<!-- copyright -->
+<div class="declare">
+<ul class="post-copyright">
+<li>
+<i class="ri-copyright-line"></i>
+<strong>Copyright： </strong>
+
+          Copyright is owned by the author. For commercial reprints, please contact the author for authorization. For non-commercial reprints, please indicate the source.
+
+        </li>
+</ul>
+</div>
+<footer class="article-footer">
+<div class="share-btn">
+<span class="share-sns share-outer">
+<i class="ri-share-forward-line"></i>
+        分享
+      </span>
+<div class="share-wrap">
+<i class="arrow"></i>
+<div class="share-icons">
+<a class="weibo share-sns" data-type="weibo" href="javascript:;">
+<i class="ri-weibo-fill"></i>
+</a>
+<a class="weixin share-sns wxFab" data-type="weixin" href="javascript:;">
+<i class="ri-wechat-fill"></i>
+</a>
+<a class="qq share-sns" data-type="qq" href="javascript:;">
+<i class="ri-qq-fill"></i>
+</a>
+<a class="douban share-sns" data-type="douban" href="javascript:;">
+<i class="ri-douban-line"></i>
+</a>
+<!-- <a class="qzone share-sns" href="javascript:;" data-type="qzone">
+            <i class="icon icon-qzone"></i>
+          </a> -->
+<a class="facebook share-sns" data-type="facebook" href="javascript:;">
+<i class="ri-facebook-circle-fill"></i>
+</a>
+<a class="twitter share-sns" data-type="twitter" href="javascript:;">
+<i class="ri-twitter-fill"></i>
+</a>
+<a class="google share-sns" data-type="google" href="javascript:;">
+<i class="ri-google-fill"></i>
+</a>
+</div>
+</div>
+</div>
+<div class="wx-share-modal">
+<a class="modal-close" href="javascript:;"><i class="ri-close-circle-line"></i></a>
+<p>扫一扫，分享到微信</p>
+<div class="wx-qrcode">
+<img alt="微信分享二维码" src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&amp;data=https%3A%2F%2Fmengfeng.github.io%2F2026%2F12%2F20%2Funderstanding-ai-bubble-hiring-unemployment%2F"/>
+</div>
+</div>
+<div id="share-mask"></div>
+<ul class="article-tag-list" itemprop="keywords"><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/AI%E8%A7%82%E5%AF%9F/" rel="tag">AI观察</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/AI%E6%B3%A1%E6%B2%AB/" rel="tag">AI泡沫</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/%E5%B0%B1%E4%B8%9A%E4%B8%8E%E6%8B%9B%E8%81%98/" rel="tag">就业与招聘</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Vue/" rel="tag">Vue</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/TypeScript/" rel="tag">TypeScript</a></li></ul>
+</footer>
+</div>
+<nav class="article-nav">
+<a class="article-nav-link" href="/2026/12/18/gpt-6-3-astra-client-video-bug-triage/">
+<strong class="article-nav-caption">下一篇</strong>
+<div class="article-nav-title">用 GPT-6.3 Astra 排查前端录屏 Bug：原生 video_read 客户端无上传循环、抽帧守卫与成本边界</div>
+</a>
+</nav>
+<link href="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.js"></script>
+<script src="https://cdn.staticfile.org/blueimp-md5/2.19.0/js/md5.min.js"></script>
+</article>
+</section>
+<footer class="footer">
+<div class="outer">
+<ul>
+<li>
+        Copyrights ©
+        2022-2026
+        <i class="ri-heart-fill heart_icon"></i> alan_mf
+      </li>
+</ul>
+<ul>
+<li>
+</li>
+</ul>
+<ul>
+<li>
+<span aria-label="全站访问统计" class="site-stats" role="group">
+<span class="site-stat"><i aria-hidden="true" class="ri-user-3-fill"></i><span class="site-stat-label">全站访客</span><span class="site-stat-value" id="busuanzi_value_site_uv">—</span></span>
+<span class="site-stat"><i aria-hidden="true" class="ri-eye-fill"></i><span class="site-stat-label">累计浏览</span><span class="site-stat-value" id="busuanzi_value_site_pv">—</span></span>
+<span class="site-stats-status" role="status">统计加载中…</span>
+</span>
+</li>
+</ul>
+<ul>
+</ul>
+<ul>
+</ul>
+<ul>
+<li>
+<!-- cnzz统计 -->
+<script src="https://s9.cnzz.com/z_stat.php?id=1278069914&amp;web_id=1278069914" type="text/javascript"></script>
+</li>
+</ul>
+</div>
+</footer>
+</main>
+<div class="float_btns">
+<div class="totop" id="totop">
+<i class="ri-arrow-up-line"></i>
+</div>
+<div class="todark" id="todark">
+<i class="ri-moon-line"></i>
+</div>
+</div>
+<aside class="sidebar on">
+<button aria-label="切换导航菜单" class="navbar-toggle"></button>
+<nav class="navbar">
+<div class="logo">
+<a href="/"><img alt="艺术码畜" src="/images/ayer-side.svg"/></a>
+</div>
+<ul class="nav nav-main">
+<li class="nav-item">
+<a class="nav-item-link" href="/">主页</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/archives">归档</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/categories">分类</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags">标签</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags/%E6%97%85%E8%A1%8C/">旅行</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="https://www.zcool.com.cn/u/21686563" rel="noopener" target="_blank">摄影</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/friends">友链</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/about">关于我</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/player">播放器</a>
+</li>
+</ul>
+</nav>
+<nav class="navbar navbar-bottom">
+<ul class="nav">
+<li class="nav-item">
+<button aria-label="搜索文章" class="nav-item-link nav-item-search" title="搜索文章" type="button">
+<i aria-hidden="true" class="ri-search-line"></i>
+</button>
+<a class="nav-item-link" href="/atom.xml" target="_blank" title="RSS Feed">
+<i class="ri-rss-line"></i>
+</a>
+</li>
+</ul>
+</nav>
+<div class="search-form-wrap">
+<div class="local-search local-search-plugin">
+<input aria-label="搜索文章" class="local-search-input" id="local-search-input" placeholder="搜索文章..." type="search"/>
+<div class="local-search-result" id="local-search-result"></div>
+</div>
+</div>
+</aside>
+<div id="mask"></div>
+<!-- #reward -->
+<div id="reward">
+<span class="close"><i class="ri-close-line"></i></span>
+<p class="reward-p"><i class="ri-cup-line"></i>请我喝杯咖啡吧~</p>
+<div class="reward-box">
+<div class="reward-item">
+<img alt="支付宝收款码" class="reward-img" src="/images/zfb.jpeg"/>
+<span class="reward-type">支付宝</span>
+</div>
+<div class="reward-item">
+<img alt="微信收款码" class="reward-img" src="/images/wx.jpeg"/>
+<span class="reward-type">微信</span>
+</div>
+</div>
+</div>
+<script src="/js/jquery-3.6.0.min.js"></script>
+<script src="/js/lazyload.min.js"></script>
+<!-- Tocbot -->
+<script src="/js/tocbot.min.js"></script>
+<script>
+  tocbot.init({
+    tocSelector: ".tocbot",
+    contentSelector: ".article-entry",
+    headingSelector: "h1, h2, h3, h4, h5, h6",
+    hasInnerContainers: true,
+    scrollSmooth: true,
+    scrollContainer: "main",
+    positionFixedSelector: ".tocbot",
+    positionFixedClass: "is-position-fixed",
+    fixedSidebarOffset: "auto",
+  });
+</script>
+<script src="/dist/main.js"></script>
+<!-- ImageViewer -->
+<!-- Root element of PhotoSwipe. Must have class pswp. -->
+<div aria-hidden="true" class="pswp" role="dialog" tabindex="-1">
+<!-- Background of PhotoSwipe.
+         It's a separate element as animating opacity is faster than rgba(). -->
+<div class="pswp__bg"></div>
+<!-- Slides wrapper with overflow:hidden. -->
+<div class="pswp__scroll-wrap">
+<!-- Container that holds slides.
+            PhotoSwipe keeps only 3 of them in the DOM to save memory.
+            Don't modify these 3 pswp__item elements, data is added later on. -->
+<div class="pswp__container">
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+</div>
+<!-- Default (PhotoSwipeUI_Default) interface on top of sliding area. Can be changed. -->
+<div class="pswp__ui pswp__ui--hidden">
+<div class="pswp__top-bar">
+<!--  Controls are self-explanatory. Order can be changed. -->
+<div class="pswp__counter"></div>
+<button class="pswp__button pswp__button--close" title="Close (Esc)"></button>
+<button class="pswp__button pswp__button--share" style="display:none" title="Share"></button>
+<button class="pswp__button pswp__button--fs" title="Toggle fullscreen"></button>
+<button class="pswp__button pswp__button--zoom" title="Zoom in/out"></button>
+<!-- Preloader demo http://codepen.io/dimsemenov/pen/yyBWoR -->
+<!-- element will get class pswp__preloader--active when preloader is running -->
+<div class="pswp__preloader">
+<div class="pswp__preloader__icn">
+<div class="pswp__preloader__cut">
+<div class="pswp__preloader__donut"></div>
+</div>
+</div>
+</div>
+</div>
+<div class="pswp__share-modal pswp__share-modal--hidden pswp__single-tap">
+<div class="pswp__share-tooltip"></div>
+</div>
+<button class="pswp__button pswp__button--arrow--left" title="Previous (arrow left)">
+</button>
+<button class="pswp__button pswp__button--arrow--right" title="Next (arrow right)">
+</button>
+<div class="pswp__caption">
+<div class="pswp__caption__center"></div>
+</div>
+</div>
+</div>
+</div>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.css" rel="stylesheet"/>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/default-skin/default-skin.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.js"></script>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe-ui-default.min.js"></script>
+<script>
+    function viewer_init() {
+        let pswpElement = document.querySelectorAll('.pswp')[0];
+        let $imgArr = document.querySelectorAll(('.article-entry img:not(.reward-img)'))
+
+        $imgArr.forEach(($em, i) => {
+            $em.onclick = () => {
+                // slider展开状态
+                // todo: 这样不好，后面改成状态
+                if (document.querySelector('.left-col.show')) return
+                let items = []
+                $imgArr.forEach(($em2, i2) => {
+                    let img = $em2.getAttribute('data-idx', i2)
+                    let src = $em2.getAttribute('data-target') || $em2.getAttribute('src')
+                    let title = $em2.getAttribute('alt')
+                    // 获得原图尺寸
+                    const image = new Image()
+                    image.src = src
+                    items.push({
+                        src: src,
+                        w: image.width || $em2.width,
+                        h: image.height || $em2.height,
+                        title: title
+                    })
+                })
+                var gallery = new PhotoSwipe(pswpElement, PhotoSwipeUI_Default, items, {
+                    index: parseInt(i)
+                });
+                gallery.init()
+            }
+        })
+    }
+    viewer_init()
+</script>
+<!-- MathJax -->
+<!-- Katex -->
+<!-- busuanzi  -->
+<script src="/js/busuanzi-2.3.pure.min.js"></script>
+<!-- ClickLove -->
+<!-- ClickBoom1 -->
+<script src="https://cdn.staticfile.org/animejs/3.2.1/anime.min.js"></script>
+<script src="/js/clickBoom1.js"></script>
+<!-- ClickBoom2 -->
+<!-- CodeCopy -->
+<link href="/css/clipboard.css" rel="stylesheet">
+<script src="https://cdn.staticfile.org/clipboard.js/2.0.10/clipboard.min.js"></script>
+<script>
+  function wait(callback, seconds) {
+    var timelag = null;
+    timelag = window.setTimeout(callback, seconds);
+  }
+  !function (e, t, a) {
+    var initCopyCode = function(){
+      var copyHtml = '';
+      copyHtml += '<button class="btn-copy" data-clipboard-snippet="">';
+      copyHtml += '<i class="ri-file-copy-2-line"></i><span>COPY</span>';
+      copyHtml += '</button>';
+      $(".highlight .code pre").before(copyHtml);
+      $(".article pre code").before(copyHtml);
+      var clipboard = new ClipboardJS('.btn-copy', {
+        target: function(trigger) {
+          return trigger.nextElementSibling;
+        }
+      });
+      clipboard.on('success', function(e) {
+        let $btn = $(e.trigger);
+        $btn.addClass('copied');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-checkbox-circle-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPIED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-checkbox-circle-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+      clipboard.on('error', function(e) {
+        e.clearSelection();
+        let $btn = $(e.trigger);
+        $btn.addClass('copy-failed');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-time-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPY FAILED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-time-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+    }
+    initCopyCode();
+  }(window, document);
+</script>
+<!-- CanvasBackground -->
+<script>
+  if (window.mermaid) {
+    mermaid.initialize({ theme: "forest" });
+  }
+</script>
+<style>
+    #music {
+        position: fixed;
+        right: 15px;
+        bottom: 0;
+        z-index: 998;
+    }
+</style>
+</link></div>
+</body>
+</html>

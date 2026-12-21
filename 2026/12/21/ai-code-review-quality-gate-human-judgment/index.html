@@ -1,0 +1,562 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>AI 编码时代怎么做 AI Review？用分层门控与人工判断守住线上质量 | 艺术码畜</title>
+<meta content="hexo-theme-ayer" name="generator"/>
+<link href="/favicon.ico" rel="shortcut icon"/>
+<link href="/dist/main.css" rel="stylesheet"/>
+<link href="/css/fonts/remixicon.css" rel="stylesheet"/>
+<link href="/css/custom.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/pace/1.2.4/pace.min.js"></script>
+<!-- Global site tag (gtag.js) - Google Analytics -->
+<script async="" src="https://www.googletagmanager.com/gtag/js?id=G-G16F14RTRN"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-G16F14RTRN');
+</script>
+<script>
+var _hmt = _hmt || [];
+(function() {
+	var hm = document.createElement("script");
+	hm.src = "https://hm.baidu.com/hm.js?f5e6c5b5d28b6bff1c9eb1fcf7f6862b";
+	var s = document.getElementsByTagName("script")[0];
+	s.parentNode.insertBefore(hm, s);
+})();
+</script>
+<!-- mermaid -->
+<link href="/atom.xml" rel="alternate" title="艺术码畜" type="application/atom+xml"/>
+<meta content="围绕 DORA、GitClear、Google Engineering Practices 与 GitHub/Anthropic 代码评审实践，拆解 AI 生成代码的橡皮图章陷阱、三层质量门控（确定性 CI → AI 证据核验 → 人工高危路径判断），并用 Vue 3 + TypeScript 构建离线 PR 风险分流与合并守卫工作台。" name="description"/><link href="https://mengfeng.github.io/2026/12/21/ai-code-review-quality-gate-human-judgment/" rel="canonical"/><meta content="AI 编码时代怎么做 AI Review？用分层门控与人工判断守住线上质量" property="og:title"/><meta content="围绕 DORA、GitClear、Google Engineering Practices 与 GitHub/Anthropic 代码评审实践，拆解 AI 生成代码的橡皮图章陷阱、三层质量门控（确定性 CI → AI 证据核验 → 人工高危路径判断），并用 Vue 3 + TypeScript 构建离线 PR 风险分流与合并守卫工作台。" property="og:description"/><meta content="https://mengfeng.github.io/2026/12/21/ai-code-review-quality-gate-human-judgment/" property="og:url"/><link href="/css/article-tech.css" rel="stylesheet"/><meta content="https://mengfeng.github.io/images/ai-code-review-quality-gate-human-judgment/cover.webp" property="og:image"/></head>
+<body class="agent-tech">
+<div id="app">
+<canvas class="fireworks"></canvas>
+<style>
+        .fireworks {
+          position: fixed;
+          left: 0;
+          top: 0;
+          z-index: 99999;
+          pointer-events: none;
+        }
+      </style>
+<main class="content on">
+<section class="outer">
+<article class="article article-type-post" data-scroll-reveal="" id="post-2026-12-21-ai-code-review-quality-gate-human-judgment" itemprop="blogPost" itemscope="">
+<div class="article-inner">
+<header class="article-header">
+<h1 class="article-title sea-center" itemprop="name" style="border-left:0">AI 编码时代怎么做 AI Review？用分层门控与人工判断守住线上质量</h1>
+</header>
+<div class="article-meta"><a class="article-date" href="/2026/12/21/ai-code-review-quality-gate-human-judgment/"><time datetime="2026-12-21T01:02:40.253329Z" itemprop="datePublished">2026-12-21</time></a><div class="article-category"><a class="article-category-link" href="/categories/AI-Agent/">AI Agent</a></div></div>
+<div class="tocbot"></div>
+<div class="article-entry" itemprop="articleBody"><p>用 AI 写代码之后，很多团队很快就会碰到一个反直觉的体感：<strong>功能提交得比以前快了两三倍，但代码审查反而成了最痛苦的瓶颈，线上小事故和返工并没有明显变少</strong>。</p>
+<p>以前开发者提交一个 120 行的 PR，评审者顺手把上下文和边界看完就能给出意见；现在编码 Agent 几分钟就能吐出上千行改动，命名工整、注释齐全、结构看起来相当像样，但你很难一眼看穿它是不是悄悄删掉了两处测试断言、塞进了 <code>@ts-ignore</code>、重复实现了仓库里早有的工具函数，或者在鉴权和幂等逻辑上留了一道隐蔽的口子。面对堆积如山的“看着挺顺眼”的大 diff，人类评审者最容易掉进**“橡皮图章（Rubber-Stamp）”**陷阱——草草扫两眼就点 Approve，直到线上报错才开始救火。</p>
+<p>结合 DORA、GitClear、Google Engineering Practices 以及 GitHub / Anthropic 的公开评审实践，我觉得 AI 时代的 AI Review 不能再指望“再挂一个模型帮我通读所有代码就高枕无忧”，而必须重构成一套<strong>三层质量门控</strong>：先让确定性机器门控挡掉低级错误与大批量倾倒，再让 AI Review 作为带证据核验的初筛助手去噪，最后把人类的稀缺判断力牢牢锁在高危路径与具名责任上。本文附带一个完全离线的 Vue 3 + TypeScript PR 门控工作台（工作区 <code>REVIEW-GATE-621</code>、<code>PR-621</code>），所有检查和合并签字都在本地内存演练，不发起真实 Git/CI 或模型请求，也不读取凭据。</p>
+<p><a href="/examples/ai-code-review-quality-gate-human-judgment/">打开 Vue 门控工作台</a> · <a href="/examples/ai-code-review-quality-gate-human-judgment/source.zip">下载完整源码</a></p>
+<figure class="tech-figure"><img alt="手绘圆滚滚的青色小机器人站在阳光木桌旁，看着一条折叠纸带依次经过左侧的黄铜卡尺与细金属筛网、中段的悬臂玻璃放大镜、以及右侧木柄红橙色蜡封印章和冒热气的陶瓷茶杯，桌下系着陶土色标签的编织篮里接着被拦下的褶皱纸团。" height="1024" src="/images/ai-code-review-quality-gate-human-judgment/cover.webp" width="1536"/><figcaption>图 1　AI 代码评审三层门控隐喻：折叠纸带从左至右依次经过黄铜卡尺与筛网（确定性 CI 门控）、悬臂玻璃放大镜（AI 证据初筛）和木柄蜡封印章与热茶（具名人工判断与最终签字），桌下编织篮接着被拦下的重复与废料纸团。</figcaption></figure>
+<h2 id="section-1"><a class="headerlink" href="#section-1" title="为什么 AI 写代码越快，橡皮图章风险越高"></a>为什么 AI 写代码越快，橡皮图章风险越高</h2>
+<p>这不是某一个团队的主观焦虑，行业里的几组公开研究刚好从不同角度印证了同一个问题：</p>
+<table>
+<thead>
+<tr>
+<th>公开研究 / 工程指南</th>
+<th>核心发现或原则</th>
+<th>对 AI Review 流程的直接约束</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>DORA 研究报告（2025/2026）<a href="https://dora.dev/research/">DORA Research</a></td>
+<td>AI 是组织放大器：缺乏测试与快反馈的团队强上 AI，变更失败率（CFR）反而易上升，并出现“验证税”</td>
+<td>不能只考核代码量或部署频次；必须同步强化自动化测试与小批量门控</td>
+</tr>
+<tr>
+<td>GitClear 代码质量分析 <a href="https://www.gitclear.com/">GitClear</a></td>
+<td>AI 辅助代码普及后，重复代码块增多、重构与复用比例下降、短期返工率（churn）抬升</td>
+<td>评审不能只看“能不能跑”，必须检查重复块与是否复用了既有模块</td>
+</tr>
+<tr>
+<td>Google Engineering Practices <a href="https://google.github.io/eng-practices/review/">Google Eng Practices</a></td>
+<td>每次变更应让代码库整体健康度递增；强制保持小而聚焦的变更集（CL/PR）</td>
+<td>拒收千行 AI 巨型 PR，按独立意图拆片后再送审</td>
+</tr>
+<tr>
+<td>GitHub Copilot Code Review 指南 <a href="https://docs.github.com/en/copilot/using-github-copilot/code-review/using-copilot-code-review">GitHub Docs</a></td>
+<td>确定性 CI 与安全扫描先行；把 AI 评审发现当成待核验主张而非事实；禁止削弱 CI</td>
+<td>不允许为了通过 AI 改动而删断言、跳过测试或启用 AI 自动合并</td>
+</tr>
+</tbody>
+</table>
+<p>如果把这四份材料压缩成一句话，就是：<strong>AI 极大降低了“产生代码”的成本，却没有自动降低“验证代码正确性与系统长期可维护性”的成本</strong>。相反，当 AI 一次性输出大量局部正确、全局割裂的改动时，验证成本会成倍转移到评审者和线上值班同学身上。如果再让同一个 AI 会话既当运动员又当裁判员（自己写完自己审），模型很容易顺着刚才的生成惯性给出“看起来没问题”的自我背书，缺陷检出率会进一步下滑。</p>
+<h2 id="section-2"><a class="headerlink" href="#section-2" title="三层质量门控：把机器、AI 和人放回各自擅长的位置"></a>三层质量门控：把机器、AI 和人放回各自擅长的位置</h2>
+<p>要避免线下省五分钟、线上修半天，最实用的做法不是要求人工把每一行样板代码盯出花来，而是按成本从低到高搭建三层门控：</p>
+<div class="tech-code"><div class="tech-code-label">Text</div><pre><code class="language-text">AI 生成或修改的 Pull Request（PR）
+  ▼ [第 1 层] 确定性机器门控（零幻觉、先于一切评审）：
+  ├─ CI 单测 / TypeScript 类型检查 / SAST 安全扫描任一红灯 ─▶ 直接阻断
+  ├─ 删减测试断言 / 新增 @ts-ignore / any 逃生舱 ─▶ 直接阻断
+  └─ 变更 &gt; 400 行或 &gt; 12 文件 / 新增 &gt;= 3 处重复块 ─▶ 阻断并要求拆分或复用
+  ▼ [第 2 层] AI 审查证据核验（独立只读会话 / 交叉复核）：
+  ├─ 启用 AI 自动最终 Approve / Merge ─▶ 阻断（合并权必须归人）
+  ├─ 有行号与复现证据的高危缺陷未关闭 ─▶ 阻断
+  ├─ 无行号、无复现的泛泛 AI 主张 ─▶ 仅预警待人工去噪（防盲改误报）
+  └─ 与写代码共用同一 AI 上下文 ─▶ 自我背书偏差预警
+  ▼ [第 3 层] 人工高危路径判断与具名签字：
+  ├─ 评审后又追加新提交（HEAD 基线漂移）─▶ 旧 Approve 失效并阻断
+  └─ 触及鉴权 / 资金幂等 / Schema 迁移 / 外部契约 ─▶ 强制具名人工、工单意图对齐、回滚方案与逐项核对
+</code></pre></div>
+<p>这三层分工里有两个特别容易被忽略的细节。<strong>第一是“把 AI 评论当主张，不当圣旨”</strong>。很多人用 AI Review 时走两个极端：要么彻底无视它的评论，要么它说哪行有问题就顺手叫编码 Agent 全改一遍。结果 AI 误报一条边界风格，Agent 却为了迎合意见重构了半个函数，反而引入新 Bug。所以在第 2 层里，应当明确区分“带行号、调用链或复现用例的已验证高危发现”（必须阻断修复）与“缺乏证据的泛泛建议”（只提示人工快速判断去噪）。</p>
+<p><strong>第二是“把人工注意力严格集中在机器和 AI 最不擅长的四类高危路径”</strong>。缩进、变量命名、简单空值检查交给确定性工具和 AI 去扫；真正需要人类工程师坐下来喝口茶、仔细核对的是：权限与账号边界是否漏判、资金/写操作是否幂等可恢复、数据库 Schema 迁移是否向后兼容以及外部接口契约有没有悄悄破坏老调用方。并且一旦 AI 在收到评审意见后又追加了新提交，旧的 Approve 基线就必须作废，避免“审过的是 A，合进去的是 B”。</p>
+<h2 id="section-3"><a class="headerlink" href="#section-3" title="最小可运行实现"></a>最小可运行实现</h2>
+<p>配套示例把三层门控判定 <code>auditAiPullRequest</code>、一键修复 <code>buildRecommendedFix</code>、决策快照 JSON 以及本地合并签字状态机都收敛在 <code>demo/src/core.ts</code> 中，前端交互由 <code>demo/src/app.ts</code> 通过 Vue 3 驱动。核心规则按风险分级（触及鉴权、资金幂等、Schema 或外部契约自动升为 <code>high</code>），并逐层收集阻断与预警：</p>
+<div class="tech-code"><div class="tech-code-label">ts</div><pre><code class="language-ts"><span class="kd">const</span><span class="w"> </span><span class="nx">riskTier</span><span class="o">:</span><span class="w"> </span><span class="kt">RiskTier</span><span class="w"> </span><span class="o">=</span>
+<span class="w">  </span><span class="nx">highRiskAreas</span><span class="p">.</span><span class="nx">length</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mf">0</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="s1">'high'</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="nx">input</span><span class="p">.</span><span class="nx">changedLines</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mf">250</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nx">input</span><span class="p">.</span><span class="nx">changedFiles</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mf">8</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="s1">'medium'</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="s1">'low'</span>
+
+<span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">input</span><span class="p">.</span><span class="nx">weakenedTestsCount</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mf">0</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="nx">diagnostics</span><span class="p">.</span><span class="nx">push</span><span class="p">({</span>
+<span class="w">    </span><span class="nx">code</span><span class="o">:</span><span class="w"> </span><span class="s1">'test_assertion_weakened'</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">layer</span><span class="o">:</span><span class="w"> </span><span class="s1">'ci_gate'</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">severity</span><span class="o">:</span><span class="w"> </span><span class="s1">'blocker'</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">title</span><span class="o">:</span><span class="w"> </span><span class="sb">`检测到 </span><span class="si">${</span><span class="nx">input</span><span class="p">.</span><span class="nx">weakenedTestsCount</span><span class="si">}</span><span class="sb"> 处测试断言被削弱或删除`</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">detail</span><span class="o">:</span><span class="w"> </span><span class="s1">'严禁为了让 AI 代码通过 CI 而删除断言、加 .skip 或放宽期望值。'</span><span class="p">,</span>
+<span class="w">  </span><span class="p">})</span>
+<span class="p">}</span>
+<span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">!</span><span class="nx">input</span><span class="p">.</span><span class="nx">diffBaseShaMatch</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="nx">diagnostics</span><span class="p">.</span><span class="nx">push</span><span class="p">({</span>
+<span class="w">    </span><span class="nx">code</span><span class="o">:</span><span class="w"> </span><span class="s1">'stale_review_after_new_commit'</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">layer</span><span class="o">:</span><span class="w"> </span><span class="s1">'human_gate'</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">severity</span><span class="o">:</span><span class="w"> </span><span class="s1">'blocker'</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">title</span><span class="o">:</span><span class="w"> </span><span class="s1">'评审后追加了新提交，旧 Approve 基线已失效'</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">detail</span><span class="o">:</span><span class="w"> </span><span class="s1">'AI 在收到评论后改代码可能引入回归；必须基于最新 HEAD commit 重新验证与签字。'</span><span class="p">,</span>
+<span class="w">  </span><span class="p">})</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>在合并签字流程上，<code>stageMergeDecision</code> 会强制要求 <code>auditAiPullRequest</code> 的 <code>blockers</code> 为零才允许暂存草稿 <code>MERGE-SIGN-r&lt;rev&gt;-&lt;seq&gt;</code>；点击确认签署时，<code>confirmMergeDecision</code> 同时校验工作区 <code>REVIEW-GATE-621</code> 与 <code>expectedRevision</code>，防止多人或多次点击产生过期签字覆盖（拦截 <code>409 Conflict</code>）与跨工作区误签（拦截 <code>403 Forbidden</code>）。</p>
+<h2 id="section-4"><a class="headerlink" href="#section-4" title="失败处理与真实落地边界"></a>失败处理与真实落地边界</h2>
+<p>这个离线工作台演示的是三层门控的规则模型，真正把它落进 GitHub / GitLab 工程流水线时，有几类常见失败场景必须用确定性机制托底，而不能只靠一段写在 <code>AGENTS.md</code> 或口头约定里的提示词：</p>
+<table>
+<thead>
+<tr>
+<th>常见失控场景</th>
+<th>演示工作台处理方式</th>
+<th>真实流水线必须补齐的护栏</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>AI 为跑通 CI 删断言或加 <code>@ts-ignore</code></td>
+<td>计数器 &gt;0 时在第 1 层阻断</td>
+<td>在 CI 增加 diff 规则检查，拦截未经授权的 <code>.skip</code>、断言减少与新增类型压制注释</td>
+</tr>
+<tr>
+<td>PR 动辄上千行导致人工走过场</td>
+<td>超过 400 行或 12 文件直接阻断</td>
+<td>分支保护叠加 PR 大小标签与拆分要求，大重构须先提交接口边界与回滚方案</td>
+</tr>
+<tr>
+<td>AI 自动合入高危改动</td>
+<td><code>aiAutoApproveEnabled=true</code> 阻断</td>
+<td>平台权限上禁止 Bot 账号持有最终 Approve / Merge 权限，高危目录配 <code>CODEOWNERS</code></td>
+</tr>
+<tr>
+<td>评审后 AI 又追加修改引入回归</td>
+<td><code>!diffBaseShaMatch</code> 失效旧签字</td>
+<td>开启平台“Dismiss stale pull request approvals when new commits are pushed”规则</td>
+</tr>
+<tr>
+<td>团队盲改 AI 误报反而弄坏代码</td>
+<td>无证据 AI 主张仅记为预警去噪</td>
+<td>要求 AI Review 评论附带文件行号与复现/推理依据；连续高误报规则及时下线调优</td>
+</tr>
+</tbody>
+</table>
+<p>这里还要强调一点：<strong>演示工作台不会真正扫描你的 Git diff，也不会替代真实 SAST、单元测试和人工阅读调用链</strong>。离线规则只是把容易遗忘的门控动作显式化、可演练化。</p>
+<h2 id="section-5"><a class="headerlink" href="#section-5" title="验证成功与失败路径"></a>验证成功与失败路径</h2>
+<p>打开 Vue 门控工作台后，可以依次切换顶部的 6 组预设剧本体验各类阻断、去噪与修复路径：</p>
+<ol>
+<li><strong>小批量全绿放行（剧本 1）</strong>：148 行 / 4 文件、三项机器门控全绿、独立复核无高危发现，自动判定为 <code>low</code> 风险并放行（<code>ready</code>）。</li>
+<li><strong>第 1 层失控倾倒与红灯拦截（剧本 2、6）</strong>：剧本 2 同时拦截 1,180 行 / 18 文件巨型 PR、2 处削弱测试断言、3 处类型逃生舱与 4 处重复块；剧本 6 演示 CI/类型/SAST 未通过时直接拦在送审之前。</li>
+<li><strong>第 2 层 AI 误用与去噪（剧本 3、4）</strong>：剧本 3 拦截 AI 自动合并与 1 项未解决的高危证据缺陷，并对同上下文自审发出偏差预警；剧本 4 演示 3 条无证据 AI 主张、290 行改动与 2 处相似块只触发预警、不误阻断。</li>
+<li><strong>第 3 层高危路径与签字状态机（剧本 5）</strong>：同时勾选鉴权与资金幂等路径后自动升为 <code>high</code> 风险，集中阻断缺具名人工、意图未对齐、缺回滚方案、未人工核对高危路径以及评审后新提交基线漂移。点击「一键应用推荐修复」即可转为零阻断，再依次点击「暂存合并签字草稿」「确认签署（<code>rev 1 -&gt; rev 2</code>）」和「模拟过期修订号提交（<code>409</code>）」验证乐观锁拦截。</li>
+</ol>
+<p>在 <code>demo/</code> 目录下运行以下命令可完成离线依赖安装、TypeScript 类型检查、12 项单元测试与生产构建（需要 Node.js 20+）：</p>
+<div class="tech-code"><div class="tech-code-label">sh</div><pre><code class="language-sh">npm<span class="w"> </span>ci<span class="w"> </span>--offline<span class="w"> </span>--ignore-scripts
+./node_modules/.bin/tsc<span class="w"> </span>--noEmit
+node<span class="w"> </span>build.mjs<span class="w"> </span>--test
+node<span class="w"> </span>build.mjs
+</code></pre></div>
+<h2 id="section-6"><a class="headerlink" href="#section-6" title="还可以怎么扩展"></a>还可以怎么扩展</h2>
+<p>把这套三层门控跑顺之后，团队还可以往两个很实在的方向继续推进：<strong>第一，给 AI Review 建立“误报率与逃逸率”月度账本</strong>——记录哪些高危评论真拦住了线上故障、哪些规则天天刷屏却没人采纳，定期砍掉噪音规则、把高频真实缺陷沉淀成确定性的 Lint 或单测；<strong>第二，把“写改动”和“审改动”拆成不同权限的 Agent 与工作区</strong>——让评审 Agent 只拥有只读仓库与运行测试的权限，无法直接改代码或点合并，再结合仓库 <code>CODEOWNERS</code> 把资金、鉴权和核心契约固定路由给对应模块负责人，既保住了 AI 编码的速度，也守住了线上的底线。</p>
+</div>
+<!-- copyright -->
+<div class="declare">
+<ul class="post-copyright">
+<li>
+<i class="ri-copyright-line"></i>
+<strong>Copyright： </strong>
+
+          Copyright is owned by the author. For commercial reprints, please contact the author for authorization. For non-commercial reprints, please indicate the source.
+
+        </li>
+</ul>
+</div>
+<footer class="article-footer">
+<div class="share-btn">
+<span class="share-sns share-outer">
+<i class="ri-share-forward-line"></i>
+        分享
+      </span>
+<div class="share-wrap">
+<i class="arrow"></i>
+<div class="share-icons">
+<a class="weibo share-sns" data-type="weibo" href="javascript:;">
+<i class="ri-weibo-fill"></i>
+</a>
+<a class="weixin share-sns wxFab" data-type="weixin" href="javascript:;">
+<i class="ri-wechat-fill"></i>
+</a>
+<a class="qq share-sns" data-type="qq" href="javascript:;">
+<i class="ri-qq-fill"></i>
+</a>
+<a class="douban share-sns" data-type="douban" href="javascript:;">
+<i class="ri-douban-line"></i>
+</a>
+<!-- <a class="qzone share-sns" href="javascript:;" data-type="qzone">
+            <i class="icon icon-qzone"></i>
+          </a> -->
+<a class="facebook share-sns" data-type="facebook" href="javascript:;">
+<i class="ri-facebook-circle-fill"></i>
+</a>
+<a class="twitter share-sns" data-type="twitter" href="javascript:;">
+<i class="ri-twitter-fill"></i>
+</a>
+<a class="google share-sns" data-type="google" href="javascript:;">
+<i class="ri-google-fill"></i>
+</a>
+</div>
+</div>
+</div>
+<div class="wx-share-modal">
+<a class="modal-close" href="javascript:;"><i class="ri-close-circle-line"></i></a>
+<p>扫一扫，分享到微信</p>
+<div class="wx-qrcode">
+<img alt="微信分享二维码" src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&amp;data=https%3A%2F%2Fmengfeng.github.io%2F2026%2F12%2F21%2Fai-code-review-quality-gate-human-judgment%2F"/>
+</div>
+</div>
+<div id="share-mask"></div>
+<ul class="article-tag-list" itemprop="keywords"><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/AI-Review/" rel="tag">AI Review</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/%E4%BB%A3%E7%A0%81%E8%B4%A8%E9%87%8F/" rel="tag">代码质量</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/%E5%B7%A5%E7%A8%8B%E5%AE%9E%E8%B7%B5/" rel="tag">工程实践</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Vue/" rel="tag">Vue</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/TypeScript/" rel="tag">TypeScript</a></li></ul>
+</footer>
+</div>
+<nav class="article-nav">
+<a class="article-nav-link" href="/2026/12/20/understanding-ai-bubble-hiring-unemployment/">
+<strong class="article-nav-caption">下一篇</strong>
+<div class="article-nav-title">对 AI 泡沫的理解和认知</div>
+</a>
+</nav>
+<link href="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.js"></script>
+<script src="https://cdn.staticfile.org/blueimp-md5/2.19.0/js/md5.min.js"></script>
+</article>
+</section>
+<footer class="footer">
+<div class="outer">
+<ul>
+<li>
+        Copyrights ©
+        2022-2026
+        <i class="ri-heart-fill heart_icon"></i> alan_mf
+      </li>
+</ul>
+<ul>
+<li>
+</li>
+</ul>
+<ul>
+<li>
+<span aria-label="全站访问统计" class="site-stats" role="group">
+<span class="site-stat"><i aria-hidden="true" class="ri-user-3-fill"></i><span class="site-stat-label">全站访客</span><span class="site-stat-value" id="busuanzi_value_site_uv">—</span></span>
+<span class="site-stat"><i aria-hidden="true" class="ri-eye-fill"></i><span class="site-stat-label">累计浏览</span><span class="site-stat-value" id="busuanzi_value_site_pv">—</span></span>
+<span class="site-stats-status" role="status">统计加载中…</span>
+</span>
+</li>
+</ul>
+<ul>
+</ul>
+<ul>
+</ul>
+<ul>
+<li>
+<!-- cnzz统计 -->
+<script src="https://s9.cnzz.com/z_stat.php?id=1278069914&amp;web_id=1278069914" type="text/javascript"></script>
+</li>
+</ul>
+</div>
+</footer>
+</main>
+<div class="float_btns">
+<div class="totop" id="totop">
+<i class="ri-arrow-up-line"></i>
+</div>
+<div class="todark" id="todark">
+<i class="ri-moon-line"></i>
+</div>
+</div>
+<aside class="sidebar on">
+<button aria-label="切换导航菜单" class="navbar-toggle"></button>
+<nav class="navbar">
+<div class="logo">
+<a href="/"><img alt="艺术码畜" src="/images/ayer-side.svg"/></a>
+</div>
+<ul class="nav nav-main">
+<li class="nav-item">
+<a class="nav-item-link" href="/">主页</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/archives">归档</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/categories">分类</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags">标签</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags/%E6%97%85%E8%A1%8C/">旅行</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="https://www.zcool.com.cn/u/21686563" rel="noopener" target="_blank">摄影</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/friends">友链</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/about">关于我</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/player">播放器</a>
+</li>
+</ul>
+</nav>
+<nav class="navbar navbar-bottom">
+<ul class="nav">
+<li class="nav-item">
+<button aria-label="搜索文章" class="nav-item-link nav-item-search" title="搜索文章" type="button">
+<i aria-hidden="true" class="ri-search-line"></i>
+</button>
+<a class="nav-item-link" href="/atom.xml" target="_blank" title="RSS Feed">
+<i class="ri-rss-line"></i>
+</a>
+</li>
+</ul>
+</nav>
+<div class="search-form-wrap">
+<div class="local-search local-search-plugin">
+<input aria-label="搜索文章" class="local-search-input" id="local-search-input" placeholder="搜索文章..." type="search"/>
+<div class="local-search-result" id="local-search-result"></div>
+</div>
+</div>
+</aside>
+<div id="mask"></div>
+<!-- #reward -->
+<div id="reward">
+<span class="close"><i class="ri-close-line"></i></span>
+<p class="reward-p"><i class="ri-cup-line"></i>请我喝杯咖啡吧~</p>
+<div class="reward-box">
+<div class="reward-item">
+<img alt="支付宝收款码" class="reward-img" src="/images/zfb.jpeg"/>
+<span class="reward-type">支付宝</span>
+</div>
+<div class="reward-item">
+<img alt="微信收款码" class="reward-img" src="/images/wx.jpeg"/>
+<span class="reward-type">微信</span>
+</div>
+</div>
+</div>
+<script src="/js/jquery-3.6.0.min.js"></script>
+<script src="/js/lazyload.min.js"></script>
+<!-- Tocbot -->
+<script src="/js/tocbot.min.js"></script>
+<script>
+  tocbot.init({
+    tocSelector: ".tocbot",
+    contentSelector: ".article-entry",
+    headingSelector: "h1, h2, h3, h4, h5, h6",
+    hasInnerContainers: true,
+    scrollSmooth: true,
+    scrollContainer: "main",
+    positionFixedSelector: ".tocbot",
+    positionFixedClass: "is-position-fixed",
+    fixedSidebarOffset: "auto",
+  });
+</script>
+<script src="/dist/main.js"></script>
+<!-- ImageViewer -->
+<!-- Root element of PhotoSwipe. Must have class pswp. -->
+<div aria-hidden="true" class="pswp" role="dialog" tabindex="-1">
+<!-- Background of PhotoSwipe.
+         It's a separate element as animating opacity is faster than rgba(). -->
+<div class="pswp__bg"></div>
+<!-- Slides wrapper with overflow:hidden. -->
+<div class="pswp__scroll-wrap">
+<!-- Container that holds slides.
+            PhotoSwipe keeps only 3 of them in the DOM to save memory.
+            Don't modify these 3 pswp__item elements, data is added later on. -->
+<div class="pswp__container">
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+</div>
+<!-- Default (PhotoSwipeUI_Default) interface on top of sliding area. Can be changed. -->
+<div class="pswp__ui pswp__ui--hidden">
+<div class="pswp__top-bar">
+<!--  Controls are self-explanatory. Order can be changed. -->
+<div class="pswp__counter"></div>
+<button class="pswp__button pswp__button--close" title="Close (Esc)"></button>
+<button class="pswp__button pswp__button--share" style="display:none" title="Share"></button>
+<button class="pswp__button pswp__button--fs" title="Toggle fullscreen"></button>
+<button class="pswp__button pswp__button--zoom" title="Zoom in/out"></button>
+<!-- Preloader demo http://codepen.io/dimsemenov/pen/yyBWoR -->
+<!-- element will get class pswp__preloader--active when preloader is running -->
+<div class="pswp__preloader">
+<div class="pswp__preloader__icn">
+<div class="pswp__preloader__cut">
+<div class="pswp__preloader__donut"></div>
+</div>
+</div>
+</div>
+</div>
+<div class="pswp__share-modal pswp__share-modal--hidden pswp__single-tap">
+<div class="pswp__share-tooltip"></div>
+</div>
+<button class="pswp__button pswp__button--arrow--left" title="Previous (arrow left)">
+</button>
+<button class="pswp__button pswp__button--arrow--right" title="Next (arrow right)">
+</button>
+<div class="pswp__caption">
+<div class="pswp__caption__center"></div>
+</div>
+</div>
+</div>
+</div>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.css" rel="stylesheet"/>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/default-skin/default-skin.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.js"></script>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe-ui-default.min.js"></script>
+<script>
+    function viewer_init() {
+        let pswpElement = document.querySelectorAll('.pswp')[0];
+        let $imgArr = document.querySelectorAll(('.article-entry img:not(.reward-img)'))
+
+        $imgArr.forEach(($em, i) => {
+            $em.onclick = () => {
+                // slider展开状态
+                // todo: 这样不好，后面改成状态
+                if (document.querySelector('.left-col.show')) return
+                let items = []
+                $imgArr.forEach(($em2, i2) => {
+                    let img = $em2.getAttribute('data-idx', i2)
+                    let src = $em2.getAttribute('data-target') || $em2.getAttribute('src')
+                    let title = $em2.getAttribute('alt')
+                    // 获得原图尺寸
+                    const image = new Image()
+                    image.src = src
+                    items.push({
+                        src: src,
+                        w: image.width || $em2.width,
+                        h: image.height || $em2.height,
+                        title: title
+                    })
+                })
+                var gallery = new PhotoSwipe(pswpElement, PhotoSwipeUI_Default, items, {
+                    index: parseInt(i)
+                });
+                gallery.init()
+            }
+        })
+    }
+    viewer_init()
+</script>
+<!-- MathJax -->
+<!-- Katex -->
+<!-- busuanzi  -->
+<script src="/js/busuanzi-2.3.pure.min.js"></script>
+<!-- ClickLove -->
+<!-- ClickBoom1 -->
+<script src="https://cdn.staticfile.org/animejs/3.2.1/anime.min.js"></script>
+<script src="/js/clickBoom1.js"></script>
+<!-- ClickBoom2 -->
+<!-- CodeCopy -->
+<link href="/css/clipboard.css" rel="stylesheet">
+<script src="https://cdn.staticfile.org/clipboard.js/2.0.10/clipboard.min.js"></script>
+<script>
+  function wait(callback, seconds) {
+    var timelag = null;
+    timelag = window.setTimeout(callback, seconds);
+  }
+  !function (e, t, a) {
+    var initCopyCode = function(){
+      var copyHtml = '';
+      copyHtml += '<button class="btn-copy" data-clipboard-snippet="">';
+      copyHtml += '<i class="ri-file-copy-2-line"></i><span>COPY</span>';
+      copyHtml += '</button>';
+      $(".highlight .code pre").before(copyHtml);
+      $(".article pre code").before(copyHtml);
+      var clipboard = new ClipboardJS('.btn-copy', {
+        target: function(trigger) {
+          return trigger.nextElementSibling;
+        }
+      });
+      clipboard.on('success', function(e) {
+        let $btn = $(e.trigger);
+        $btn.addClass('copied');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-checkbox-circle-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPIED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-checkbox-circle-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+      clipboard.on('error', function(e) {
+        e.clearSelection();
+        let $btn = $(e.trigger);
+        $btn.addClass('copy-failed');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-time-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPY FAILED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-time-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+    }
+    initCopyCode();
+  }(window, document);
+</script>
+<!-- CanvasBackground -->
+<script>
+  if (window.mermaid) {
+    mermaid.initialize({ theme: "forest" });
+  }
+</script>
+<style>
+    #music {
+        position: fixed;
+        right: 15px;
+        bottom: 0;
+        z-index: 998;
+    }
+</style>
+</link></div>
+</body>
+</html>

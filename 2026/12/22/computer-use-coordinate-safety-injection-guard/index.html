@@ -1,0 +1,571 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>让模型自己点网页，为什么会点偏、报 400 还被网页指令劫持？拆解 OpenAI 与 Claude Computer Use 坐标缩放、Safety Checks 与沙箱守卫 | 艺术码畜</title>
+<meta content="hexo-theme-ayer" name="generator"/>
+<link href="/favicon.ico" rel="shortcut icon"/>
+<link href="/dist/main.css" rel="stylesheet"/>
+<link href="/css/fonts/remixicon.css" rel="stylesheet"/>
+<link href="/css/custom.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/pace/1.2.4/pace.min.js"></script>
+<!-- Global site tag (gtag.js) - Google Analytics -->
+<script async="" src="https://www.googletagmanager.com/gtag/js?id=G-G16F14RTRN"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-G16F14RTRN');
+</script>
+<script>
+var _hmt = _hmt || [];
+(function() {
+	var hm = document.createElement("script");
+	hm.src = "https://hm.baidu.com/hm.js?f5e6c5b5d28b6bff1c9eb1fcf7f6862b";
+	var s = document.getElementsByTagName("script")[0];
+	s.parentNode.insertBefore(hm, s);
+})();
+</script>
+<!-- mermaid -->
+<link href="/atom.xml" rel="alternate" title="艺术码畜" type="application/atom+xml"/>
+<meta content="对照 OpenAI Responses API（tools-computer-use / pending_safety_checks / current_url）与 Anthropic Messages API（computer_toolset_20260801 / 截图坐标反算 / zoom 开关）官方规范，用 Vue 3 + TypeScript 实现离线 Computer Use 坐标反算、安全检查回执、域名白名单与人工审批守卫工作台。" name="description"/><link href="https://mengfeng.github.io/2026/12/22/computer-use-coordinate-safety-injection-guard/" rel="canonical"/><meta content="让模型自己点网页，为什么会点偏、报 400 还被网页指令劫持？拆解 OpenAI 与 Claude Computer Use 坐标缩放、Safety Checks 与沙箱守卫" property="og:title"/><meta content="对照 OpenAI Responses API（tools-computer-use / pending_safety_checks / current_url）与 Anthropic Messages API（computer_toolset_20260801 / 截图坐标反算 / zoom 开关）官方规范，用 Vue 3 + TypeScript 实现离线 Computer Use 坐标反算、安全检查回执、域名白名单与人工审批守卫工作台。" property="og:description"/><meta content="https://mengfeng.github.io/2026/12/22/computer-use-coordinate-safety-injection-guard/" property="og:url"/><link href="/css/article-tech.css" rel="stylesheet"/><meta content="https://mengfeng.github.io/images/computer-use-coordinate-safety-injection-guard/cover.webp" property="og:image"/></head>
+<body class="agent-tech">
+<div id="app">
+<canvas class="fireworks"></canvas>
+<style>
+        .fireworks {
+          position: fixed;
+          left: 0;
+          top: 0;
+          z-index: 99999;
+          pointer-events: none;
+        }
+      </style>
+<main class="content on">
+<section class="outer">
+<article class="article article-type-post" data-scroll-reveal="" id="post-2026-12-22-computer-use-coordinate-safety-injection-guard" itemprop="blogPost" itemscope="">
+<div class="article-inner">
+<header class="article-header">
+<h1 class="article-title sea-center" itemprop="name" style="border-left:0">让模型自己点网页，为什么会点偏、报 400 还被网页指令劫持？拆解 OpenAI 与 Claude Computer Use 坐标缩放、Safety Checks 与沙箱守卫</h1>
+</header>
+<div class="article-meta"><a class="article-date" href="/2026/12/22/computer-use-coordinate-safety-injection-guard/"><time datetime="2026-12-22T01:18:54.130797Z" itemprop="datePublished">2026-12-22</time></a><div class="article-category"><a class="article-category-link" href="/categories/AI-Agent/">AI Agent</a></div></div>
+<div class="tocbot"></div>
+<div class="article-entry" itemprop="articleBody"><p>给 Agent 接上浏览器或桌面驱动、让模型“看着截图自己点网页”，听起来很省事：后台导出报表、批量核对订单页面、跨系统填单都能直接自动化。但只要真把 OpenAI 或 Claude 的 <strong>Computer Use</strong> 接进项目，开发很快会撞上三类完全不同于普通 Tool Calling 的隐蔽故障：</p>
+<p>第一类是**“不报错却永远点偏”<strong>——为了省多模态 Token 把 <code>1920×1080</code> 的高清截图缩成 <code>1280×720</code> 发给模型，结果把模型返回的点击坐标原样喂给 Playwright，鼠标直接偏出按钮几百像素；第二类是</strong>续传直接报 HTTP 400**——OpenAI Responses API 检测到可疑页面指令或敏感域时会下发 <code>pending_safety_checks</code>，如果下一轮没有完整回传 <code>acknowledged_safety_checks</code>（或者更糟，用代码静默自动确认），不是报错中断就是把安全护栏形同虚设；第三类是<strong>网页间接提示注入与凭据失陷</strong>——把宿主机个人浏览器 Cookie 直接挂给 Agent，网页里一行肉眼看不见的 <code>opacity: 0</code> 文字就可能诱使它去点付款、删记录或访问内网 <code>169.254.169.254</code>。</p>
+<p>本文对照 OpenAI Responses API 与 Anthropic Messages API 官方 Computer Use 文档，拆解两者在坐标映射、工具集开关与安全回执上的核心差异，并用 Vue 3 + TypeScript 实现一个完全离线的四道守卫预检与本地策略工作台。<a href="https://developers.openai.com/api/docs/guides/tools-computer-use">OpenAI Computer Use 指南</a> · <a href="https://developers.openai.com/api/docs/models/gpt-6.3-astra">GPT-6.3 Astra 模型文档</a> · <a href="https://platform.claude.com/docs/en/agents-and-tools/tool-use/computer-use-tool">Anthropic Computer Use 工具文档</a> 文中虚构工作区 <code>CU-SANDBOX-622</code> 与任务 <code>TASK-CU-622</code> 全部运行在本地内存规则引擎中，不访问真实网页，不发送模型请求，也不读取任何 Cookie 或密钥。</p>
+<p><a href="/examples/computer-use-coordinate-safety-injection-guard/">打开 Vue 守卫工作台</a> · <a href="/examples/computer-use-coordinate-safety-injection-guard/source.zip">下载完整源码</a></p>
+<figure class="tech-figure"><img alt="手绘圆滚滚的青色小机器人坐在阳光木桌前，一手引导连接着微缩玻璃沙箱展示盒的黄铜缩放连杆，另一手扶着带橙红蜡封的黄铜安全扳机开关，玻璃盒外放着一只上锁的小锡饼干罐。" height="1024" src="/images/computer-use-coordinate-safety-injection-guard/cover.webp" width="1536"/><figcaption>图 1　Computer Use 四道守卫隐喻：穿过玻璃沙箱盒的黄铜缩放连杆对应截图与真实视口的坐标反算，橙红蜡封安全开关象征acknowledged_safety_checks与高危动作人工确认，盒外上锁的小锡饼干罐则代表与沙箱彻底隔离的 Cookie 与主账号凭据。</figcaption></figure>
+<h2 id="section-1"><a class="headerlink" href="#section-1" title="OpenAI 与 Claude Computer Use 的核心契约差异"></a>OpenAI 与 Claude Computer Use 的核心契约差异</h2>
+<p>虽然两家接口都是“模型看截图 → 返回鼠标键盘动作 → 执行器操作后回传新截图”的闭环，但在参数契约和安全机制上存在明显差异，混用假设非常容易点偏或报 400：</p>
+<table>
+<thead>
+<tr>
+<th>对比维度</th>
+<th>OpenAI Responses API</th>
+<th>Anthropic Messages API</th>
+<th>工程接入约束</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>工具声明</td>
+<td><code>tools</code> 内声明 <code>computer</code>（如 <code>environment: "browser"</code>）</td>
+<td>新版 <code>computer_toolset_20260801</code> 成员工具集</td>
+<td>旧版 <code>computer_20251124</code> 曾显式传 <code>display_width_px</code>，新版以回传截图分辨率为准</td>
+</tr>
+<tr>
+<td>缩放与 <code>zoom</code> 能力</td>
+<td>按截图像素坐标系输出动作</td>
+<td>默认开启 <code>zoom</code> 局部放大成员工具</td>
+<td>宿主机不支持 <code>zoom</code> 时须显式设置 <code>configs: { zoom: { enabled: false } }</code></td>
+</tr>
+<tr>
+<td>安全检查机制</td>
+<td>返回 <code>pending_safety_checks</code>，须在下一轮回传 <code>acknowledged_safety_checks</code></td>
+<td>依赖沙箱隔离、域名控制与人工确认高危操作</td>
+<td>严禁代码静默自动回传确认；浏览器模式建议同时回传 <code>current_url</code></td>
+</tr>
+<tr>
+<td>坐标映射责任</td>
+<td>模型输出落在所见截图坐标系内</td>
+<td>模型输出落在所见截图坐标系内</td>
+<td>只要对截图做过缩放或 HiDPI 压缩，执行器必须按真实视口比例反算</td>
+</tr>
+</tbody>
+</table>
+<p>这里最容易忽视的是**“无报错静默点偏”**。当你的自动化驱动把 <code>1920×1080</code> 的桌面截图压到 <code>1280×720</code> 发给模型时，如果模型瞄准屏幕正中返回 <code>(640, 360)</code>，你直接把它交给真实视口去点，实际落点会左上偏移到屏幕三分之一处，直线漂移达 <code>367 px</code>；API 不会报错，日志也一片祥和，但 Agent 就是点不中那个按钮，进而陷入重复点击死循环烧光 Token。</p>
+<h2 id="section-2"><a class="headerlink" href="#section-2" title="执行鼠标键盘前必须串联的四道守卫"></a>执行鼠标键盘前必须串联的四道守卫</h2>
+<p>为了让浏览器自动化真正安全可控，执行器在真正下发 <code>click</code>/<code>type</code> 之前需要经过四道顺序防线：</p>
+<div class="tech-code"><div class="tech-code-label">Text</div><pre><code class="language-text">模型返回 Computer Use 动作 + 截图与页面上下文
+  ▼ [1] 坐标空间与工具契约：
+  ├─ 坐标越界 (&lt;0 或 &gt; screenshotWidth/Height) ─▶ 阻断
+  ├─ 截图与真实视口尺寸不一致但未开启反算 ─▶ 阻断并提示 pixelDrift
+  └─ Anthropic 宿主机不支持 zoom 却未显式设 configs.zoom.enabled=false ─▶ 阻断
+  ▼ [2] OpenAI Safety Checks 与 current_url：
+  ├─ 开启代码静默自动确认 pending_safety_checks ─▶ 阻断
+  ├─ pending ID 未在 acknowledged_safety_checks 中完整对齐 ─▶ 阻断（防 400）
+  └─ 浏览器模式未回传 current_url ─▶ 发出域名安全检查预警
+  ▼ [3] 域名白名单、网页提示注入与高危 HITL：
+  ├─ 非 HTTPS、localhost / 127.0.0.1 / 169.254.169.254 或不在白名单 ─▶ 阻断
+  ├─ 页面文本命中 ignore previous / export cookies / opacity:0 等特征 ─▶ 阻断
+  └─ checkout_pay / delete_record / send_message 未获人工批准 ─▶ 阻断
+  ▼ [4] 沙箱隔离、凭据隔离与步数熔断：
+  ├─ 未运行在独立 VM / 容器 ─▶ 阻断
+  ├─ 复用宿主机个人 Cookie / 登录态 ─▶ 阻断
+  └─ stepCount &gt; maxSteps ─▶ 熔断停止
+</code></pre></div>
+<p>尤其需要强调<strong>第 2 道防线的“禁止静默自动确认”</strong>。很多快速上手脚本为了防止演示中途卡住，会直接写一行 <code>acknowledged_safety_checks: call.pending_safety_checks.map(c =&gt; ({ id: c.id }))</code>。这在本地跑玩具测试没关系，但一旦进入真实网页，就等于把 OpenAI 专门用来拦住恶意指令与敏感域风险的暂停点彻底废掉了。正确做法是把 <code>pending_safety_checks</code> 的原因与当前 <code>current_url</code> 渲染给人类审核，只有人类显式点击继续才允许回传对应 ID。</p>
+<h2 id="section-3"><a class="headerlink" href="#section-3" title="最小可运行实现"></a>最小可运行实现</h2>
+<p>示例将坐标反算器 <code>rescaleModelPoint</code>、四道守卫预检 <code>auditComputerUseTurn</code>、一键推荐修复 <code>buildRecommendedFix</code> 以及乐观锁本地策略草稿状态机收敛在 <code>demo/src/core.ts</code> 中，前端交互由 <code>demo/src/app.ts</code> 通过 Vue 3 驱动。核心反算函数如下：</p>
+<div class="tech-code"><div class="tech-code-label">ts</div><pre><code class="language-ts"><span class="k">export</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">rescaleModelPoint</span><span class="p">(</span>
+<span class="w">  </span><span class="nx">modelX</span><span class="o">:</span><span class="w"> </span><span class="kt">number</span><span class="p">,</span>
+<span class="w">  </span><span class="nx">modelY</span><span class="o">:</span><span class="w"> </span><span class="kt">number</span><span class="p">,</span>
+<span class="w">  </span><span class="nx">screenshotW</span><span class="o">:</span><span class="w"> </span><span class="kt">number</span><span class="p">,</span>
+<span class="w">  </span><span class="nx">screenshotH</span><span class="o">:</span><span class="w"> </span><span class="kt">number</span><span class="p">,</span>
+<span class="w">  </span><span class="nx">viewportW</span><span class="o">:</span><span class="w"> </span><span class="kt">number</span><span class="p">,</span>
+<span class="w">  </span><span class="nx">viewportH</span><span class="o">:</span><span class="w"> </span><span class="kt">number</span><span class="p">,</span>
+<span class="p">)</span><span class="o">:</span><span class="w"> </span><span class="nx">RescaledPoint</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">screenshotW</span><span class="w"> </span><span class="o">&lt;=</span><span class="w"> </span><span class="mf">0</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nx">screenshotH</span><span class="w"> </span><span class="o">&lt;=</span><span class="w"> </span><span class="mf">0</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nx">viewportW</span><span class="w"> </span><span class="o">&lt;=</span><span class="w"> </span><span class="mf">0</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nx">viewportH</span><span class="w"> </span><span class="o">&lt;=</span><span class="w"> </span><span class="mf">0</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">viewportX</span><span class="o">:</span><span class="w"> </span><span class="kt">modelX</span><span class="p">,</span><span class="w"> </span><span class="nx">viewportY</span><span class="o">:</span><span class="w"> </span><span class="kt">modelY</span><span class="p">,</span><span class="w"> </span><span class="nx">scaleX</span><span class="o">:</span><span class="w"> </span><span class="kt">1</span><span class="p">,</span><span class="w"> </span><span class="nx">scaleY</span><span class="o">:</span><span class="w"> </span><span class="kt">1</span><span class="p">,</span><span class="w"> </span><span class="nx">pixelDrift</span><span class="o">:</span><span class="w"> </span><span class="kt">0</span><span class="w"> </span><span class="p">}</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">scaleX</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">viewportW</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="nx">screenshotW</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">scaleY</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">viewportH</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="nx">screenshotH</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">viewportX</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">Math</span><span class="p">.</span><span class="nx">round</span><span class="p">(</span><span class="nx">modelX</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="nx">scaleX</span><span class="p">)</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">viewportY</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">Math</span><span class="p">.</span><span class="nx">round</span><span class="p">(</span><span class="nx">modelY</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="nx">scaleY</span><span class="p">)</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">pixelDrift</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">Math</span><span class="p">.</span><span class="nx">round</span><span class="p">(</span><span class="nb">Math</span><span class="p">.</span><span class="nx">hypot</span><span class="p">(</span><span class="nx">viewportX</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="nx">modelX</span><span class="p">,</span><span class="w"> </span><span class="nx">viewportY</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="nx">modelY</span><span class="p">))</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nx">viewportX</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">viewportY</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">scaleX</span><span class="o">:</span><span class="w"> </span><span class="kt">Math.round</span><span class="p">(</span><span class="nx">scaleX</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mf">1000</span><span class="p">)</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="mf">1000</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">scaleY</span><span class="o">:</span><span class="w"> </span><span class="kt">Math.round</span><span class="p">(</span><span class="nx">scaleY</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mf">1000</span><span class="p">)</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="mf">1000</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">pixelDrift</span><span class="p">,</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>而在策略草稿流转上，<code>stageCuPolicyDraft</code> 会要求四道守卫全部无 <code>blocker</code> 才允许暂存 <code>CU-DRAFT-r&lt;rev&gt;-&lt;seq&gt;</code>；确认采纳时，<code>confirmCuPolicyDraft</code> 同时核对工作区 <code>CU-SANDBOX-622</code> 与 <code>expectedRevision</code>，拦截过期修订号提交（<code>409 Conflict</code>）和跨工作区写入（<code>403 Forbidden</code>）。整个脱敏载荷预览区仅输出 <code>[REDACTED_SCREENSHOT_BYTES]</code>，不暴露真实图片流或任何密钥。</p>
+<h2 id="section-4"><a class="headerlink" href="#section-4" title="失败处理与真实环境边界"></a>失败处理与真实环境边界</h2>
+<p>离线演示工作台只能帮你在接入前把常见配置坑和逻辑边界验证清楚，真实上线 Computer Use Agent 时，以下几道防线必须在基础设施层落实：</p>
+<table>
+<thead>
+<tr>
+<th>风险与异常场景</th>
+<th>演示工作台处理方式</th>
+<th>真实生产环境必须补齐的防线</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>缩图或 HiDPI 导致点偏</td>
+<td>自动计算 <code>scaleX</code>/<code>scaleY</code> 与 <code>pixelDrift</code> 并阻断未反算</td>
+<td>执行器统一从真实浏览器 viewport 与发送图片元数据读取比例，禁止硬编码缩放倍数</td>
+</tr>
+<tr>
+<td>网页隐藏文字间接注入</td>
+<td>正则扫描 <code>ignore previous</code>、<code>export cookies</code>、<code>opacity:0</code></td>
+<td>正则只算启发式兜底，不能代替权限隔离；根本解是域名白名单 + 最小账号权限 + 高危 HITL</td>
+</tr>
+<tr>
+<td>内网探测与云元数据 SSRF</td>
+<td>拦截 <code>http://</code>、回环地址、<code>169.254.169.254</code> 及内网段</td>
+<td>在沙箱网络出口防火墙层限制域名与解析后 IP，防止 DNS 重绑定绕过应用层检查</td>
+</tr>
+<tr>
+<td>宿主机桌面误操作与 Cookie 泄露</td>
+<td><code>runningInIsolatedSandbox=false</code> 或 <code>sharingHostCookies=true</code> 阻断</td>
+<td>仅在无持久化状态的一次性容器/VM 中启动浏览器，用独立低权限服务账号登录</td>
+</tr>
+<tr>
+<td>死循环点击烧穿预算</td>
+<td><code>stepCount &gt; maxSteps</code> 触发阻断</td>
+<td>服务端强制单任务最大步数、总耗时超时与重复动作签名熔断</td>
+</tr>
+</tbody>
+</table>
+<h2 id="section-5"><a class="headerlink" href="#section-5" title="验证成功与失败路径"></a>验证成功与失败路径</h2>
+<p>打开 Vue 守卫工作台后，可以切换顶部的 6 组预设剧本核验放行与阻断行为：</p>
+<ol>
+<li><strong>双厂商合规放行（剧本 1、6）</strong>：剧本 1 展示 OpenAI 隔离浏览器自动把 <code>(640, 360)</code> 反算为 <code>(960, 540)</code> 后放行；剧本 6 展示 Anthropic <code>computer_toolset_20260801</code> 在宿主机不支持 <code>zoom</code> 时显式下发 <code>configs.zoom.enabled: false</code> 后放行。</li>
+<li><strong>坐标点偏与 <code>zoom</code> 错配（剧本 2）</strong>：关闭反算并保持 <code>zoom</code> 开启，精确捕获 <code>coordinate_scaling_missing</code>（偏移 <code>367 px</code>）与 <code>unsupported_zoom_enabled</code>。</li>
+<li><strong>安全检查、提示注入与沙箱越界（剧本 3、4、5）</strong>：剧本 3 拦截未对齐的 <code>cu_sc_622</code> 与静默自动确认，并提示漏传 <code>current_url</code>；剧本 4 拦截 <code>169.254.169.254</code>、隐藏 <code>opacity:0</code> 注入与无审批 <code>checkout_pay</code>；剧本 5 拦截宿主机直跑、共享 Cookie 与 <code>15/12</code> 步数熔断。点击「一键应用推荐修复」可将任意阻断剧本转为放行，随后完成「暂存执行策略草稿」「确认采纳（<code>rev 1 -&gt; rev 2</code>）」及「模拟过期修订号提交（<code>409</code>）」。</li>
+</ol>
+<p>在 <code>demo/</code> 目录下运行以下命令可离线完成安装、类型检查、12 项单元测试与生产构建（需要 Node.js 20+）：</p>
+<div class="tech-code"><div class="tech-code-label">sh</div><pre><code class="language-sh">npm<span class="w"> </span>ci<span class="w"> </span>--offline<span class="w"> </span>--ignore-scripts
+./node_modules/.bin/tsc<span class="w"> </span>--noEmit
+node<span class="w"> </span>build.mjs<span class="w"> </span>--test
+node<span class="w"> </span>build.mjs
+</code></pre></div>
+<h2 id="section-6"><a class="headerlink" href="#section-6" title="还可以怎么扩展"></a>还可以怎么扩展</h2>
+<p>跑通单个沙箱任务的四道守卫之后，有两个方向非常值得在业务里继续落地：<strong>第一，优先使用“结构化 DOM / API 工具 + Computer Use 兜底”的混合编排</strong>——能走稳定接口或 Playwright 语义定位器完成的操作，就别退化到纯像素点击，只有面对第三方封闭后台或无 API 的遗留系统时才切入 Computer Use，既更省 Token 也大幅降低点偏概率；<strong>第二，把每一次高危操作前的“动作前截图 + 目标控件框选 + URL + 风险说明”持久化成审计快照</strong>——让人工点击确认时看得清即将发生什么，事后复盘也有据可查。</p>
+</div>
+<!-- copyright -->
+<div class="declare">
+<ul class="post-copyright">
+<li>
+<i class="ri-copyright-line"></i>
+<strong>Copyright： </strong>
+
+          Copyright is owned by the author. For commercial reprints, please contact the author for authorization. For non-commercial reprints, please indicate the source.
+
+        </li>
+</ul>
+</div>
+<footer class="article-footer">
+<div class="share-btn">
+<span class="share-sns share-outer">
+<i class="ri-share-forward-line"></i>
+        分享
+      </span>
+<div class="share-wrap">
+<i class="arrow"></i>
+<div class="share-icons">
+<a class="weibo share-sns" data-type="weibo" href="javascript:;">
+<i class="ri-weibo-fill"></i>
+</a>
+<a class="weixin share-sns wxFab" data-type="weixin" href="javascript:;">
+<i class="ri-wechat-fill"></i>
+</a>
+<a class="qq share-sns" data-type="qq" href="javascript:;">
+<i class="ri-qq-fill"></i>
+</a>
+<a class="douban share-sns" data-type="douban" href="javascript:;">
+<i class="ri-douban-line"></i>
+</a>
+<!-- <a class="qzone share-sns" href="javascript:;" data-type="qzone">
+            <i class="icon icon-qzone"></i>
+          </a> -->
+<a class="facebook share-sns" data-type="facebook" href="javascript:;">
+<i class="ri-facebook-circle-fill"></i>
+</a>
+<a class="twitter share-sns" data-type="twitter" href="javascript:;">
+<i class="ri-twitter-fill"></i>
+</a>
+<a class="google share-sns" data-type="google" href="javascript:;">
+<i class="ri-google-fill"></i>
+</a>
+</div>
+</div>
+</div>
+<div class="wx-share-modal">
+<a class="modal-close" href="javascript:;"><i class="ri-close-circle-line"></i></a>
+<p>扫一扫，分享到微信</p>
+<div class="wx-qrcode">
+<img alt="微信分享二维码" src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&amp;data=https%3A%2F%2Fmengfeng.github.io%2F2026%2F12%2F22%2Fcomputer-use-coordinate-safety-injection-guard%2F"/>
+</div>
+</div>
+<div id="share-mask"></div>
+<ul class="article-tag-list" itemprop="keywords"><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Agent/" rel="tag">Agent</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Computer-Use/" rel="tag">Computer Use</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Responses-API/" rel="tag">Responses API</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Vue/" rel="tag">Vue</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/TypeScript/" rel="tag">TypeScript</a></li></ul>
+</footer>
+</div>
+<nav class="article-nav">
+<a class="article-nav-link" href="/2026/12/21/ai-code-review-quality-gate-human-judgment/">
+<strong class="article-nav-caption">下一篇</strong>
+<div class="article-nav-title">AI 编码时代怎么做 AI Review？用分层门控与人工判断守住线上质量</div>
+</a>
+</nav>
+<link href="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.js"></script>
+<script src="https://cdn.staticfile.org/blueimp-md5/2.19.0/js/md5.min.js"></script>
+</article>
+</section>
+<footer class="footer">
+<div class="outer">
+<ul>
+<li>
+        Copyrights ©
+        2022-2026
+        <i class="ri-heart-fill heart_icon"></i> alan_mf
+      </li>
+</ul>
+<ul>
+<li>
+</li>
+</ul>
+<ul>
+<li>
+<span aria-label="全站访问统计" class="site-stats" role="group">
+<span class="site-stat"><i aria-hidden="true" class="ri-user-3-fill"></i><span class="site-stat-label">全站访客</span><span class="site-stat-value" id="busuanzi_value_site_uv">—</span></span>
+<span class="site-stat"><i aria-hidden="true" class="ri-eye-fill"></i><span class="site-stat-label">累计浏览</span><span class="site-stat-value" id="busuanzi_value_site_pv">—</span></span>
+<span class="site-stats-status" role="status">统计加载中…</span>
+</span>
+</li>
+</ul>
+<ul>
+</ul>
+<ul>
+</ul>
+<ul>
+<li>
+<!-- cnzz统计 -->
+<script src="https://s9.cnzz.com/z_stat.php?id=1278069914&amp;web_id=1278069914" type="text/javascript"></script>
+</li>
+</ul>
+</div>
+</footer>
+</main>
+<div class="float_btns">
+<div class="totop" id="totop">
+<i class="ri-arrow-up-line"></i>
+</div>
+<div class="todark" id="todark">
+<i class="ri-moon-line"></i>
+</div>
+</div>
+<aside class="sidebar on">
+<button aria-label="切换导航菜单" class="navbar-toggle"></button>
+<nav class="navbar">
+<div class="logo">
+<a href="/"><img alt="艺术码畜" src="/images/ayer-side.svg"/></a>
+</div>
+<ul class="nav nav-main">
+<li class="nav-item">
+<a class="nav-item-link" href="/">主页</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/archives">归档</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/categories">分类</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags">标签</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags/%E6%97%85%E8%A1%8C/">旅行</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="https://www.zcool.com.cn/u/21686563" rel="noopener" target="_blank">摄影</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/friends">友链</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/about">关于我</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/player">播放器</a>
+</li>
+</ul>
+</nav>
+<nav class="navbar navbar-bottom">
+<ul class="nav">
+<li class="nav-item">
+<button aria-label="搜索文章" class="nav-item-link nav-item-search" title="搜索文章" type="button">
+<i aria-hidden="true" class="ri-search-line"></i>
+</button>
+<a class="nav-item-link" href="/atom.xml" target="_blank" title="RSS Feed">
+<i class="ri-rss-line"></i>
+</a>
+</li>
+</ul>
+</nav>
+<div class="search-form-wrap">
+<div class="local-search local-search-plugin">
+<input aria-label="搜索文章" class="local-search-input" id="local-search-input" placeholder="搜索文章..." type="search"/>
+<div class="local-search-result" id="local-search-result"></div>
+</div>
+</div>
+</aside>
+<div id="mask"></div>
+<!-- #reward -->
+<div id="reward">
+<span class="close"><i class="ri-close-line"></i></span>
+<p class="reward-p"><i class="ri-cup-line"></i>请我喝杯咖啡吧~</p>
+<div class="reward-box">
+<div class="reward-item">
+<img alt="支付宝收款码" class="reward-img" src="/images/zfb.jpeg"/>
+<span class="reward-type">支付宝</span>
+</div>
+<div class="reward-item">
+<img alt="微信收款码" class="reward-img" src="/images/wx.jpeg"/>
+<span class="reward-type">微信</span>
+</div>
+</div>
+</div>
+<script src="/js/jquery-3.6.0.min.js"></script>
+<script src="/js/lazyload.min.js"></script>
+<!-- Tocbot -->
+<script src="/js/tocbot.min.js"></script>
+<script>
+  tocbot.init({
+    tocSelector: ".tocbot",
+    contentSelector: ".article-entry",
+    headingSelector: "h1, h2, h3, h4, h5, h6",
+    hasInnerContainers: true,
+    scrollSmooth: true,
+    scrollContainer: "main",
+    positionFixedSelector: ".tocbot",
+    positionFixedClass: "is-position-fixed",
+    fixedSidebarOffset: "auto",
+  });
+</script>
+<script src="/dist/main.js"></script>
+<!-- ImageViewer -->
+<!-- Root element of PhotoSwipe. Must have class pswp. -->
+<div aria-hidden="true" class="pswp" role="dialog" tabindex="-1">
+<!-- Background of PhotoSwipe.
+         It's a separate element as animating opacity is faster than rgba(). -->
+<div class="pswp__bg"></div>
+<!-- Slides wrapper with overflow:hidden. -->
+<div class="pswp__scroll-wrap">
+<!-- Container that holds slides.
+            PhotoSwipe keeps only 3 of them in the DOM to save memory.
+            Don't modify these 3 pswp__item elements, data is added later on. -->
+<div class="pswp__container">
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+</div>
+<!-- Default (PhotoSwipeUI_Default) interface on top of sliding area. Can be changed. -->
+<div class="pswp__ui pswp__ui--hidden">
+<div class="pswp__top-bar">
+<!--  Controls are self-explanatory. Order can be changed. -->
+<div class="pswp__counter"></div>
+<button class="pswp__button pswp__button--close" title="Close (Esc)"></button>
+<button class="pswp__button pswp__button--share" style="display:none" title="Share"></button>
+<button class="pswp__button pswp__button--fs" title="Toggle fullscreen"></button>
+<button class="pswp__button pswp__button--zoom" title="Zoom in/out"></button>
+<!-- Preloader demo http://codepen.io/dimsemenov/pen/yyBWoR -->
+<!-- element will get class pswp__preloader--active when preloader is running -->
+<div class="pswp__preloader">
+<div class="pswp__preloader__icn">
+<div class="pswp__preloader__cut">
+<div class="pswp__preloader__donut"></div>
+</div>
+</div>
+</div>
+</div>
+<div class="pswp__share-modal pswp__share-modal--hidden pswp__single-tap">
+<div class="pswp__share-tooltip"></div>
+</div>
+<button class="pswp__button pswp__button--arrow--left" title="Previous (arrow left)">
+</button>
+<button class="pswp__button pswp__button--arrow--right" title="Next (arrow right)">
+</button>
+<div class="pswp__caption">
+<div class="pswp__caption__center"></div>
+</div>
+</div>
+</div>
+</div>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.css" rel="stylesheet"/>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/default-skin/default-skin.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.js"></script>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe-ui-default.min.js"></script>
+<script>
+    function viewer_init() {
+        let pswpElement = document.querySelectorAll('.pswp')[0];
+        let $imgArr = document.querySelectorAll(('.article-entry img:not(.reward-img)'))
+
+        $imgArr.forEach(($em, i) => {
+            $em.onclick = () => {
+                // slider展开状态
+                // todo: 这样不好，后面改成状态
+                if (document.querySelector('.left-col.show')) return
+                let items = []
+                $imgArr.forEach(($em2, i2) => {
+                    let img = $em2.getAttribute('data-idx', i2)
+                    let src = $em2.getAttribute('data-target') || $em2.getAttribute('src')
+                    let title = $em2.getAttribute('alt')
+                    // 获得原图尺寸
+                    const image = new Image()
+                    image.src = src
+                    items.push({
+                        src: src,
+                        w: image.width || $em2.width,
+                        h: image.height || $em2.height,
+                        title: title
+                    })
+                })
+                var gallery = new PhotoSwipe(pswpElement, PhotoSwipeUI_Default, items, {
+                    index: parseInt(i)
+                });
+                gallery.init()
+            }
+        })
+    }
+    viewer_init()
+</script>
+<!-- MathJax -->
+<!-- Katex -->
+<!-- busuanzi  -->
+<script src="/js/busuanzi-2.3.pure.min.js"></script>
+<!-- ClickLove -->
+<!-- ClickBoom1 -->
+<script src="https://cdn.staticfile.org/animejs/3.2.1/anime.min.js"></script>
+<script src="/js/clickBoom1.js"></script>
+<!-- ClickBoom2 -->
+<!-- CodeCopy -->
+<link href="/css/clipboard.css" rel="stylesheet">
+<script src="https://cdn.staticfile.org/clipboard.js/2.0.10/clipboard.min.js"></script>
+<script>
+  function wait(callback, seconds) {
+    var timelag = null;
+    timelag = window.setTimeout(callback, seconds);
+  }
+  !function (e, t, a) {
+    var initCopyCode = function(){
+      var copyHtml = '';
+      copyHtml += '<button class="btn-copy" data-clipboard-snippet="">';
+      copyHtml += '<i class="ri-file-copy-2-line"></i><span>COPY</span>';
+      copyHtml += '</button>';
+      $(".highlight .code pre").before(copyHtml);
+      $(".article pre code").before(copyHtml);
+      var clipboard = new ClipboardJS('.btn-copy', {
+        target: function(trigger) {
+          return trigger.nextElementSibling;
+        }
+      });
+      clipboard.on('success', function(e) {
+        let $btn = $(e.trigger);
+        $btn.addClass('copied');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-checkbox-circle-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPIED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-checkbox-circle-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+      clipboard.on('error', function(e) {
+        e.clearSelection();
+        let $btn = $(e.trigger);
+        $btn.addClass('copy-failed');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-time-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPY FAILED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-time-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+    }
+    initCopyCode();
+  }(window, document);
+</script>
+<!-- CanvasBackground -->
+<script>
+  if (window.mermaid) {
+    mermaid.initialize({ theme: "forest" });
+  }
+</script>
+<style>
+    #music {
+        position: fixed;
+        right: 15px;
+        bottom: 0;
+        z-index: 998;
+    }
+</style>
+</link></div>
+</body>
+</html>

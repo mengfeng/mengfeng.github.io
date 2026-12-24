@@ -1,0 +1,543 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>做实时语音和视频 Agent，为什么一插嘴就串台、2 分钟就断连还泄露密钥？拆解 OpenAI Realtime 与 Gemini Live 鉴权、打断截断与会话续传守卫 | 艺术码畜</title>
+<meta content="hexo-theme-ayer" name="generator"/>
+<link href="/favicon.ico" rel="shortcut icon"/>
+<link href="/dist/main.css" rel="stylesheet"/>
+<link href="/css/fonts/remixicon.css" rel="stylesheet"/>
+<link href="/css/custom.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/pace/1.2.4/pace.min.js"></script>
+<!-- Global site tag (gtag.js) - Google Analytics -->
+<script async="" src="https://www.googletagmanager.com/gtag/js?id=G-G16F14RTRN"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-G16F14RTRN');
+</script>
+<script>
+var _hmt = _hmt || [];
+(function() {
+	var hm = document.createElement("script");
+	hm.src = "https://hm.baidu.com/hm.js?f5e6c5b5d28b6bff1c9eb1fcf7f6862b";
+	var s = document.getElementsByTagName("script")[0];
+	s.parentNode.insertBefore(hm, s);
+})();
+</script>
+<!-- mermaid -->
+<link href="/atom.xml" rel="alternate" title="艺术码畜" type="application/atom+xml"/>
+<meta content="对照 OpenAI Realtime API（gpt-realtime / gpt-live-1.2 / client_secrets / conversation.item.truncate）与 Google Gemini Live API（gemini-live-1 / auth_tokens / contextWindowCompression / sessionResumption / NON_BLOCKING）官方规范，用 Vue 3 + TypeScript 实现离线实时音视频会话守卫、打断毫秒截断校验与续传状态机工作台。" name="description"/><link href="https://mengfeng.github.io/2026/12/23/realtime-voice-video-barge-in-session-guard/" rel="canonical"/><meta content="做实时语音和视频 Agent，为什么一插嘴就串台、2 分钟就断连还泄露密钥？拆解 OpenAI Realtime 与 Gemini Live 鉴权、打断截断与会话续传守卫" property="og:title"/><meta content="对照 OpenAI Realtime API（gpt-realtime / gpt-live-1.2 / client_secrets / conversation.item.truncate）与 Google Gemini Live API（gemini-live-1 / auth_tokens / contextWindowCompression / sessionResumption / NON_BLOCKING）官方规范，用 Vue 3 + TypeScript 实现离线实时音视频会话守卫、打断毫秒截断校验与续传状态机工作台。" property="og:description"/><meta content="https://mengfeng.github.io/2026/12/23/realtime-voice-video-barge-in-session-guard/" property="og:url"/><link href="/css/article-tech.css" rel="stylesheet"/><meta content="https://mengfeng.github.io/images/realtime-voice-video-barge-in-session-guard/cover.webp" property="og:image"/></head>
+<body class="agent-tech">
+<div id="app">
+<canvas class="fireworks"></canvas>
+<style>
+        .fireworks {
+          position: fixed;
+          left: 0;
+          top: 0;
+          z-index: 99999;
+          pointer-events: none;
+        }
+      </style>
+<main class="content on">
+<section class="outer">
+<article class="article article-type-post" data-scroll-reveal="" id="post-2026-12-23-realtime-voice-video-barge-in-session-guard" itemprop="blogPost" itemscope="">
+<div class="article-inner">
+<header class="article-header">
+<h1 class="article-title sea-center" itemprop="name" style="border-left:0">做实时语音和视频 Agent，为什么一插嘴就串台、2 分钟就断连还泄露密钥？拆解 OpenAI Realtime 与 Gemini Live 鉴权、打断截断与会话续传守卫</h1>
+</header>
+<div class="article-meta"><a class="article-date" href="/2026/12/23/realtime-voice-video-barge-in-session-guard/"><time datetime="2026-12-24T02:15:07.558663Z" itemprop="datePublished">2026-12-23</time></a><div class="article-category"><a class="article-category-link" href="/categories/AI-Agent/">AI Agent</a></div></div>
+<div class="tocbot"></div>
+<div class="article-entry" itemprop="articleBody"><p>把模型从“请求—响应”的文字聊天，升级成浏览器里能听、能看、能随时插嘴的<strong>实时语音和视频 Agent</strong>，开发团队最先感受到的往往不是低延迟的丝滑，而是三类在普通 HTTP 接口上几乎没遇到过的线上事故：</p>
+<p>第一类是<strong>浏览器直连把主密钥直接发进前端，或者会话中途改参数直接报错</strong>——为了省去服务端中转音频流的延迟，直接把长期 API Key 塞进前端 WebRTC / WebSocket 初始化请求，或是连接建立后顺手用 <code>session.update</code> 热切换模型或已发声后的声线；第二类是**“一插嘴就串台、甚至上下文出现幻觉”<strong>——模型生成音频的速度远快于人耳播放速度，用户中途开口打断（Barge-in）时，自建 WebSocket 客户端如果只停播却忘了清空缓冲队列、忘了按真实播放进度回传 <code>conversation.item.truncate</code>，模型就会以为用户已经听完了整段还没播出的下半句，更糟的是如果估算的 <code>audio_end_ms</code> 大于音频总时长，服务端还会直接报错；第三类是</strong>“开着视频聊两分钟就莫名断连，或者后台异步查完工具突然乱插话”**——不了解 128k 实时窗口在音视频流下的消耗速度、漏接服务端 <code>GoAway</code> 预警前的续传句柄，或者在异步工具刚被取消后把过期结果又回填进会话。</p>
+<p>本文对照 OpenAI Realtime API 与 Google Gemini Live API 官方文档，拆解两者在前端短期鉴权、会话时长与窗口压缩、打断毫秒级截断、异步工具调度及 <code>GoAway</code> 续传上的核心契约差异，并用 Vue 3 + TypeScript 实现一个完全离线的实时音视频会话四道守卫与策略草稿工作台。<a href="https://developers.openai.com/api/docs/guides/realtime">OpenAI Realtime API 指南</a> · <a href="https://ai.google.dev/gemini-api/docs/live">Google Gemini Live API 指南</a> · <a href="https://ai.google.dev/gemini-api/docs/live-session">Gemini Live 会话管理与压缩续传</a> · <a href="https://ai.google.dev/gemini-api/docs/live-tools">Gemini Live 工具调用规范</a> · <a href="https://ai.google.dev/gemini-api/docs/ephemeral-tokens">Gemini 临时令牌文档</a> 文中虚构工作区 <code>LIVE-GUARD-623</code> 与会话 <code>SESSION-LIVE-623</code> 全部运行在本地内存规则引擎与预设模拟参数上，不建立真实 WebRTC 或 WebSocket 连接，不打开浏览器麦克风或摄像头，也不调用真实在线模型接口或读取任何 API 密钥。</p>
+<p><a href="/examples/realtime-voice-video-barge-in-session-guard/">打开 Vue 守卫工作台</a> · <a href="/examples/realtime-voice-video-barge-in-session-guard/source.zip">下载完整源码</a></p>
+<figure class="tech-figure"><img alt="手绘圆滚滚的青色小机器人戴着黄铜边耳机坐在阳光木桌前，桌上放着电容麦克风、玻璃罩沙漏与装着翡翠令牌珠的黄铜密钥盒，机器人一手握着黄铜秒表，一手用纸艺剪刀轻触铜色磁带盘。" height="1024" src="/images/realtime-voice-video-barge-in-session-guard/cover.webp" width="1536"/><figcaption>图 1　实时音视频 Agent 四道守卫隐喻：黄铜秒表与纸艺剪刀轻触铜色磁带盘对应 WebSocket 打断时的毫秒级audio_end_ms播放截断同步，桌上玻璃罩沙漏与装着翡翠令牌珠的密钥盒则对应短期 Ephemeral Token 鉴权隔离与GoAway会话无缝续传。</figcaption></figure>
+<h2 id="section-1"><a class="headerlink" href="#section-1" title="OpenAI Realtime 与 Gemini Live 的核心契约差异"></a>OpenAI Realtime 与 Gemini Live 的核心契约差异</h2>
+<p>虽然 OpenAI Realtime（包括 <code>gpt-realtime</code> 与支持全双工视频屏幕共享的 <code>gpt-live-1.2</code>）和 Google Gemini Live（<code>gemini-live-1</code> 等双向流式模型）都围绕“低延迟双向流 + 随时打断 + 异步工具调用”设计，但在鉴权端点、传输托管职责与会话寿命限制上有明显分工，把一套逻辑硬套在另一套上最容易踩坑：</p>
+<table>
+<thead>
+<tr>
+<th>对比维度</th>
+<th>OpenAI Realtime API</th>
+<th>Google Gemini Live API</th>
+<th>工程接入约束</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>浏览器短期鉴权</td>
+<td>后端调 <code>POST /v1/realtime/client_secrets</code> 签发临时密钥，WebRTC 走 <code>/v1/realtime/calls</code></td>
+<td>后端调 <code>/v1beta/auth_tokens</code> 签发 Ephemeral Token 直连 <code>BidiGenerateContent</code></td>
+<td>严禁把主密钥放进前端；须收敛过期时间与单令牌可用次数</td>
+</tr>
+<tr>
+<td>打断与播放截断</td>
+<td>WebRTC 由服务端自动截断未播轨道；WebSocket 须自停播并发 <code>conversation.item.truncate</code></td>
+<td>服务端下发 <code>interrupted</code> 与 <code>toolCallCancellation</code> 信号，客户端清缓冲停播</td>
+<td>WebSocket 模式下 <code>audio_end_ms</code> 必须落在 <code>[0, generatedAudioMs]</code> 区间内</td>
+</tr>
+<tr>
+<td>会话寿命与窗口</td>
+<td>单个 Realtime 会话最长 60 分钟；<code>session.update</code> 不可热换 <code>model</code> 或发声后改 <code>voice</code></td>
+<td>128k 窗口无压缩时纯音频约 15 分钟、音视频约 2 分钟；连接到期前发 <code>GoAway</code></td>
+<td>长会话须开启 <code>contextWindowCompression</code>，并在断连前凭 <code>sessionResumption</code> 续传</td>
+</tr>
+<tr>
+<td>异步工具调度</td>
+<td>通过对话项回填函数输出并控制响应触发</td>
+<td>声明 <code>NON_BLOCKING</code> 后可在 <code>FunctionResponse</code> 中指定 <code>SILENT</code>、<code>WHEN_IDLE</code> 或 <code>INTERRUPT</code></td>
+<td>并非所有思考/预览变体都支持显式 <code>scheduling</code>，混传会直接报 WebSocket 错误</td>
+</tr>
+</tbody>
+</table>
+<p>这里最反直觉的是两件事。第一件是<strong>音频生成速率与播放速率的剪刀差</strong>：模型在服务端吐出一段 4 秒的回复可能只花 400 毫秒，如果用户听到第 1.5 秒时插嘴打断，客户端停播本地声卡却不告诉服务端截断到 <code>1500 ms</code>，服务端上下文里依然保留着后面 2.5 秒的文字逐字稿，下一轮模型就会顺着“用户根本没听到的结论”往下聊。第二件是<strong>音视频场景下的 128k 上下文黑洞</strong>：按 Gemini Live 文档，音频输入约每秒 25 tokens（每分钟约 1,500 tokens），一旦叠加连续视频帧输入，未开启 <code>contextWindowCompression</code> 的音视频会话往往不到 2 分钟就会顶满 128k 上下文被强制断开。</p>
+<h2 id="section-2"><a class="headerlink" href="#section-2" title="建立直连与处理回合前必须串联的四道守卫"></a>建立直连与处理回合前必须串联的四道守卫</h2>
+<p>为了避免前端音视频直连沦为“密钥裸奔 + 插嘴串台 + 两分钟掉线”，可以在客户端与信令层之间串联四道顺序守卫：</p>
+<div class="tech-code"><div class="tech-code-label">Text</div><pre><code class="language-text">前端发起 Realtime / Live 会话建连或处理回合事件
+  ▼ [1] 鉴权隔离与会话上限：
+  ├─ 使用硬编码主密钥或混用 client_secrets / auth_tokens ─▶ 阻断
+  ├─ OpenAI session.update 尝试热换 model 或发声后改 voice ─▶ 阻断
+  ├─ OpenAI 计划时长 &gt; 60 min 或 Gemini 未开压缩超 15 min / 2 min ─▶ 阻断
+  └─ 令牌 TTL &gt; 600s 或音视频抽帧 &gt; 2 FPS ─▶ 发出预算与权限收敛预警
+  ▼ [2] 打断与播放毫秒同步（Barge-in）：
+  ├─ 发生打断但 WebSocket 未清空本地播放缓冲 ─▶ 阻断（防双声串台）
+  ├─ playedAudioMs &lt; 0 或 &gt; generatedAudioMs ─▶ 阻断（防服务端拒收报错）
+  ├─ OpenAI WebSocket 未发送 conversation.item.truncate ─▶ 阻断（防上下文幻觉）
+  └─ 未发送 response.cancel 停止在途流 ─▶ 发出带宽浪费预警
+  ▼ [3] 异步工具调度与高危门控：
+  ├─ Gemini 传 scheduling 却未声明 NON_BLOCKING 或模型不支持 ─▶ 阻断
+  ├─ 工具 ID 已在 toolCallCancellation 列表却仍试图回填结果 ─▶ 阻断
+  └─ send_notification / charge_payment 未获人工明确批准 ─▶ 阻断
+  ▼ [4] GoAway 续传与音视频隐私边界：
+  ├─ 浏览器采集缺显式授权或界面无可见录制指示灯 ─▶ 阻断
+  └─ 收到 GoAway 却未保存 sessionResumptionUpdate.newHandle 或句柄超 120 分钟 ─▶ 阻断
+</code></pre></div>
+<p>这四道守卫把最容易被忽略的边界提前暴露在本地：只要出现任何一项阻断，执行器就拒绝发起连接或拒绝回放该回合事件，也不会把不合规配置写入会话策略。</p>
+<h2 id="section-3"><a class="headerlink" href="#section-3" title="最小可运行实现"></a>最小可运行实现</h2>
+<p>示例将打断毫秒对齐校验 <code>evaluateBargeInSync</code>、窗口预算估算 <code>estimateWindowBudget</code>、四道守卫核心函数 <code>auditLiveSession</code>、一键推荐修复 <code>buildRecommendedFix</code> 以及乐观锁本地策略草稿状态机全部收敛在 <code>demo/src/core.ts</code> 中，前端交互由 <code>demo/src/app.ts</code> 通过 Vue 3 驱动。其中打断校验与窗口预算的核心实现如下：</p>
+<div class="tech-code"><div class="tech-code-label">ts</div><pre><code class="language-ts"><span class="k">export</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">evaluateBargeInSync</span><span class="p">(</span><span class="nx">input</span><span class="o">:</span><span class="w"> </span><span class="kt">LiveAuditInput</span><span class="p">)</span><span class="o">:</span><span class="w"> </span><span class="nx">BargeInSyncResult</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">unplayedAudioMs</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">Math</span><span class="p">.</span><span class="nx">max</span><span class="p">(</span><span class="mf">0</span><span class="p">,</span><span class="w"> </span><span class="nx">input</span><span class="p">.</span><span class="nx">generatedAudioMs</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="nx">input</span><span class="p">.</span><span class="nx">playedAudioMs</span><span class="p">)</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">outOfBounds</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">input</span><span class="p">.</span><span class="nx">playedAudioMs</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="mf">0</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nx">input</span><span class="p">.</span><span class="nx">playedAudioMs</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="nx">input</span><span class="p">.</span><span class="nx">generatedAudioMs</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">autoManagedByWebRTC</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">input</span><span class="p">.</span><span class="nx">provider</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s1">'openai'</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nx">input</span><span class="p">.</span><span class="nx">transport</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s1">'webrtc'</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">unplayedAudioMs</span><span class="p">,</span><span class="w"> </span><span class="nx">outOfBounds</span><span class="p">,</span><span class="w"> </span><span class="nx">autoManagedByWebRTC</span><span class="w"> </span><span class="p">}</span>
+<span class="p">}</span>
+
+<span class="k">export</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">estimateWindowBudget</span><span class="p">(</span><span class="nx">input</span><span class="o">:</span><span class="w"> </span><span class="kt">LiveAuditInput</span><span class="p">)</span><span class="o">:</span><span class="w"> </span><span class="nx">WindowBudgetResult</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">audioTokensPerMin</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mf">1500</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">videoTokensPerMin</span><span class="w"> </span><span class="o">=</span>
+<span class="w">    </span><span class="nx">input</span><span class="p">.</span><span class="nx">mediaMode</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s1">'audio_video'</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="nb">Math</span><span class="p">.</span><span class="nx">round</span><span class="p">(</span><span class="nb">Math</span><span class="p">.</span><span class="nx">max</span><span class="p">(</span><span class="mf">0</span><span class="p">,</span><span class="w"> </span><span class="nx">input</span><span class="p">.</span><span class="nx">videoFrameFps</span><span class="p">)</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mf">15480</span><span class="p">)</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="mf">0</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">estimatedTokens</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">Math</span><span class="p">.</span><span class="nx">round</span><span class="p">(</span>
+<span class="w">    </span><span class="p">(</span><span class="nx">audioTokensPerMin</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="nx">videoTokensPerMin</span><span class="p">)</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="nb">Math</span><span class="p">.</span><span class="nx">max</span><span class="p">(</span><span class="mf">0</span><span class="p">,</span><span class="w"> </span><span class="nx">input</span><span class="p">.</span><span class="nx">plannedDurationMinutes</span><span class="p">),</span>
+<span class="w">  </span><span class="p">)</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">contextCeiling</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mf">128000</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">exceedsUncompressedLimit</span><span class="w"> </span><span class="o">=</span>
+<span class="w">    </span><span class="nx">input</span><span class="p">.</span><span class="nx">provider</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s1">'gemini'</span><span class="w"> </span><span class="o">&amp;&amp;</span>
+<span class="w">    </span><span class="o">!</span><span class="nx">input</span><span class="p">.</span><span class="nx">contextWindowCompressionEnabled</span><span class="w"> </span><span class="o">&amp;&amp;</span>
+<span class="w">    </span><span class="p">((</span><span class="nx">input</span><span class="p">.</span><span class="nx">mediaMode</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s1">'audio_only'</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nx">input</span><span class="p">.</span><span class="nx">plannedDurationMinutes</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mf">15</span><span class="p">)</span><span class="w"> </span><span class="o">||</span>
+<span class="w">      </span><span class="p">(</span><span class="nx">input</span><span class="p">.</span><span class="nx">mediaMode</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s1">'audio_video'</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nx">input</span><span class="p">.</span><span class="nx">plannedDurationMinutes</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mf">2</span><span class="p">))</span>
+
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nx">audioTokensPerMin</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">videoTokensPerMin</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">estimatedTokens</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">contextCeiling</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">exceedsUncompressedLimit</span><span class="p">,</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>在 <code>demo/src/app.ts</code> 中，你可以切换 6 组预设剧本，实时观察第 1 到第 4 道守卫的诊断状态与脱敏后的会话建立/截断/续传载荷预览；点击“一键应用推荐修复”后，规则引擎会自动补齐对应的 <code>client_secrets</code> / <code>auth_tokens</code>、清空播放队列、对齐 <code>audio_end_ms</code>、开启 <code>contextWindowCompression</code> 并切换 <code>NON_BLOCKING</code> 声明，使所有阻断归零；随后可通过“暂存会话策略草稿”与“确认采纳（rev + 1）”在本地内存中演练乐观锁状态流转，并刻意触发一次 <code>409 Conflict</code> 过期修订号提交验证并发保护。</p>
+<h2 id="section-4"><a class="headerlink" href="#section-4" title="失败处理与能力边界"></a>失败处理与能力边界</h2>
+<p>实时音视频场景下，除了接口返回码本身，工程上还有四条必须守住的边界：</p>
+<ol>
+<li><strong>演示范围与真实调用边界</strong>：本工作台全部计算都在离线内存完成，预设剧本中的 <code>generatedAudioMs</code>、<code>playedAudioMs</code> 与 <code>GoAway</code> 预警均属演示参数，未采集真实音频流，也不代表真实网络抖动下的端到端延迟测量值。</li>
+<li><strong>WebRTC 与 WebSocket 的职责分离</strong>：OpenAI Realtime 官方明确区分两条传输链路——WebRTC 适合浏览器直连，因为服务端托管输出轨道并在用户插嘴时自动完成截断；一旦因为私有代理或自定义降噪需要退回 WebSocket 自管播放队列，就必须自己承担“停播清空 + <code>audio_end_ms</code> 精确上报 + <code>response.cancel</code>”的三步同步责任。</li>
+<li><strong>高危动作不能单靠语音识别放行</strong>：真实麦克风环境下存在背景人声、回声串扰与同音误识别风险，涉及对外发送通知（<code>send_notification</code>）或资金操作（<code>charge_payment</code>）时，必须通过屏幕上的二次确认控件完成人工授权，不能仅靠模型口头听懂了就自动落库。</li>
+<li><strong>音视频采集的显式透明性</strong>：在浏览器打开麦克风、摄像头或屏幕共享轨道前，必须由用户主动触发授权，并在界面持续保留可见的采集状态灯与一键静音/断流入口，避免页面切后台后仍静默上传画面与音频。</li>
+</ol>
+<h2 id="section-5"><a class="headerlink" href="#section-5" title="离线验证与独立构建结果"></a>离线验证与独立构建结果</h2>
+<p>为验证核心规则、边界拦截与构建一致性，我在离线环境下执行了 TypeScript 类型检查（<code>tsc --noEmit</code>）、12 项 Node 内置测试（<code>node build.mjs --test</code>）以及打包构建（<code>node build.mjs</code>），覆盖以下成功与失败路径：</p>
+<ul>
+<li><strong>毫秒截断与越界拦截</strong>：核对 <code>evaluateBargeInSync</code> 对未播出毫秒的计算；在 WebSocket 剧本中验证未清播放队列、缺少 <code>conversation.item.truncate</code> 与 <code>audio_end_ms</code> 大于 <code>generatedAudioMs</code> 全部被阻断。</li>
+<li><strong>鉴权隔离与会话上限</strong>：验证浏览器硬编码主密钥、<code>client_secrets</code> 与 <code>auth_tokens</code> 混用、OpenAI <code>session.update</code> 违规修改不可变字段、OpenAI 超 60 分钟以及 Gemini 未开压缩超 15 分钟纯音频 / 2 分钟音视频硬限均被精确拦下。</li>
+<li><strong>异步工具与续传门控</strong>：验证 Gemini 传 <code>scheduling</code> 却漏声明 <code>NON_BLOCKING</code>、思考/预览模型不支持 <code>scheduling</code>、回填已被 <code>toolCallCancellation</code> 取消的调用 ID、高危语音动作缺人工确认、<code>GoAway</code> 漏接续传句柄或句柄超 120 分钟过期，以及缺少采集授权与指示灯时均被拦截。</li>
+<li><strong>一键修复与状态机校验</strong>：验证全部 6 组预设剧本经 <code>buildRecommendedFix</code> 修复后阻断数归零；乐观锁草稿状态机正确拦截阻断态暂存（400）、跨工作区写入（403）和过期修订号提交（409），并通过 5 项接入就绪度自检器。</li>
+<li><strong>独立源码包重建</strong>：将 <code>source.zip</code> 解压到全新临时目录，离线安装依赖并重新构建出的 <code>app.js</code> 与工作区草稿产物 SHA-256 完全一致。</li>
+</ul>
+<h2 id="section-6"><a class="headerlink" href="#section-6" title="向真实业务扩展"></a>向真实业务扩展</h2>
+<p>把这套离线守卫演进为真实生产可用的语音/视频 Agent 前端架构时，通常只需顺着四步接入：第一步，在后端 API 网关实现短期凭证签发接口，按当前登录用户身份严格限制 <code>client_secrets</code> / <code>auth_tokens</code> 的单次 TTL 与 <code>uses</code> 次数，并把系统 Prompt 和敏感业务工具定义留在服务端；第二步，在前端封装统一的 <code>RealtimeSessionController</code>，按当前链路（WebRTC 还是 WebSocket）自动决定由谁发送 <code>conversation.item.truncate</code>，并用 <code>AudioContext.currentTime</code> 与播放节点偏移精确追踪 <code>audio_end_ms</code>；第三步，为服务端 <code>GoAway</code> 和连接断开事件建立双令牌热切换队列，确保在旧连接关闭前拿着最新的 <code>sessionResumptionUpdate.newHandle</code> 静默接续；第四步，将本地内存的草稿确认流替换成真实接口，所有写操作先生成可见预览卡片，等用户点击确认后再提交执行。</p>
+</div>
+<!-- copyright -->
+<div class="declare">
+<ul class="post-copyright">
+<li>
+<i class="ri-copyright-line"></i>
+<strong>Copyright： </strong>
+
+          Copyright is owned by the author. For commercial reprints, please contact the author for authorization. For non-commercial reprints, please indicate the source.
+
+        </li>
+</ul>
+</div>
+<footer class="article-footer">
+<div class="share-btn">
+<span class="share-sns share-outer">
+<i class="ri-share-forward-line"></i>
+        分享
+      </span>
+<div class="share-wrap">
+<i class="arrow"></i>
+<div class="share-icons">
+<a class="weibo share-sns" data-type="weibo" href="javascript:;">
+<i class="ri-weibo-fill"></i>
+</a>
+<a class="weixin share-sns wxFab" data-type="weixin" href="javascript:;">
+<i class="ri-wechat-fill"></i>
+</a>
+<a class="qq share-sns" data-type="qq" href="javascript:;">
+<i class="ri-qq-fill"></i>
+</a>
+<a class="douban share-sns" data-type="douban" href="javascript:;">
+<i class="ri-douban-line"></i>
+</a>
+<!-- <a class="qzone share-sns" href="javascript:;" data-type="qzone">
+            <i class="icon icon-qzone"></i>
+          </a> -->
+<a class="facebook share-sns" data-type="facebook" href="javascript:;">
+<i class="ri-facebook-circle-fill"></i>
+</a>
+<a class="twitter share-sns" data-type="twitter" href="javascript:;">
+<i class="ri-twitter-fill"></i>
+</a>
+<a class="google share-sns" data-type="google" href="javascript:;">
+<i class="ri-google-fill"></i>
+</a>
+</div>
+</div>
+</div>
+<div class="wx-share-modal">
+<a class="modal-close" href="javascript:;"><i class="ri-close-circle-line"></i></a>
+<p>扫一扫，分享到微信</p>
+<div class="wx-qrcode">
+<img alt="微信分享二维码" src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&amp;data=https%3A%2F%2Fmengfeng.github.io%2F2026%2F12%2F23%2Frealtime-voice-video-barge-in-session-guard%2F"/>
+</div>
+</div>
+<div id="share-mask"></div>
+<ul class="article-tag-list" itemprop="keywords"><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Agent/" rel="tag">Agent</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Realtime-API/" rel="tag">Realtime API</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Gemini-Live/" rel="tag">Gemini Live</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/WebRTC/" rel="tag">WebRTC</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Vue/" rel="tag">Vue</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/TypeScript/" rel="tag">TypeScript</a></li></ul>
+</footer>
+</div>
+<nav class="article-nav">
+<a class="article-nav-link" href="/2026/12/22/computer-use-coordinate-safety-injection-guard/">
+<strong class="article-nav-caption">下一篇</strong>
+<div class="article-nav-title">让模型自己点网页，为什么会点偏、报 400 还被网页指令劫持？拆解 OpenAI 与 Claude Computer Use 坐标缩放、Safety Checks 与沙箱守卫</div>
+</a>
+</nav>
+<link href="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.js"></script>
+<script src="https://cdn.staticfile.org/blueimp-md5/2.19.0/js/md5.min.js"></script>
+</article>
+</section>
+<footer class="footer">
+<div class="outer">
+<ul>
+<li>
+        Copyrights ©
+        2022-2026
+        <i class="ri-heart-fill heart_icon"></i> alan_mf
+      </li>
+</ul>
+<ul>
+<li>
+</li>
+</ul>
+<ul>
+<li>
+<span aria-label="全站访问统计" class="site-stats" role="group">
+<span class="site-stat"><i aria-hidden="true" class="ri-user-3-fill"></i><span class="site-stat-label">全站访客</span><span class="site-stat-value" id="busuanzi_value_site_uv">—</span></span>
+<span class="site-stat"><i aria-hidden="true" class="ri-eye-fill"></i><span class="site-stat-label">累计浏览</span><span class="site-stat-value" id="busuanzi_value_site_pv">—</span></span>
+<span class="site-stats-status" role="status">统计加载中…</span>
+</span>
+</li>
+</ul>
+<ul>
+</ul>
+<ul>
+</ul>
+<ul>
+<li>
+<!-- cnzz统计 -->
+<script src="https://s9.cnzz.com/z_stat.php?id=1278069914&amp;web_id=1278069914" type="text/javascript"></script>
+</li>
+</ul>
+</div>
+</footer>
+</main>
+<div class="float_btns">
+<div class="totop" id="totop">
+<i class="ri-arrow-up-line"></i>
+</div>
+<div class="todark" id="todark">
+<i class="ri-moon-line"></i>
+</div>
+</div>
+<aside class="sidebar on">
+<button aria-label="切换导航菜单" class="navbar-toggle"></button>
+<nav class="navbar">
+<div class="logo">
+<a href="/"><img alt="艺术码畜" src="/images/ayer-side.svg"/></a>
+</div>
+<ul class="nav nav-main">
+<li class="nav-item">
+<a class="nav-item-link" href="/">主页</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/archives">归档</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/categories">分类</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags">标签</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags/%E6%97%85%E8%A1%8C/">旅行</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="https://www.zcool.com.cn/u/21686563" rel="noopener" target="_blank">摄影</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/friends">友链</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/about">关于我</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/player">播放器</a>
+</li>
+</ul>
+</nav>
+<nav class="navbar navbar-bottom">
+<ul class="nav">
+<li class="nav-item">
+<button aria-label="搜索文章" class="nav-item-link nav-item-search" title="搜索文章" type="button">
+<i aria-hidden="true" class="ri-search-line"></i>
+</button>
+<a class="nav-item-link" href="/atom.xml" target="_blank" title="RSS Feed">
+<i class="ri-rss-line"></i>
+</a>
+</li>
+</ul>
+</nav>
+<div class="search-form-wrap">
+<div class="local-search local-search-plugin">
+<input aria-label="搜索文章" class="local-search-input" id="local-search-input" placeholder="搜索文章..." type="search"/>
+<div class="local-search-result" id="local-search-result"></div>
+</div>
+</div>
+</aside>
+<div id="mask"></div>
+<!-- #reward -->
+<div id="reward">
+<span class="close"><i class="ri-close-line"></i></span>
+<p class="reward-p"><i class="ri-cup-line"></i>请我喝杯咖啡吧~</p>
+<div class="reward-box">
+<div class="reward-item">
+<img alt="支付宝收款码" class="reward-img" src="/images/zfb.jpeg"/>
+<span class="reward-type">支付宝</span>
+</div>
+<div class="reward-item">
+<img alt="微信收款码" class="reward-img" src="/images/wx.jpeg"/>
+<span class="reward-type">微信</span>
+</div>
+</div>
+</div>
+<script src="/js/jquery-3.6.0.min.js"></script>
+<script src="/js/lazyload.min.js"></script>
+<!-- Tocbot -->
+<script src="/js/tocbot.min.js"></script>
+<script>
+  tocbot.init({
+    tocSelector: ".tocbot",
+    contentSelector: ".article-entry",
+    headingSelector: "h1, h2, h3, h4, h5, h6",
+    hasInnerContainers: true,
+    scrollSmooth: true,
+    scrollContainer: "main",
+    positionFixedSelector: ".tocbot",
+    positionFixedClass: "is-position-fixed",
+    fixedSidebarOffset: "auto",
+  });
+</script>
+<script src="/dist/main.js"></script>
+<!-- ImageViewer -->
+<!-- Root element of PhotoSwipe. Must have class pswp. -->
+<div aria-hidden="true" class="pswp" role="dialog" tabindex="-1">
+<!-- Background of PhotoSwipe.
+         It's a separate element as animating opacity is faster than rgba(). -->
+<div class="pswp__bg"></div>
+<!-- Slides wrapper with overflow:hidden. -->
+<div class="pswp__scroll-wrap">
+<!-- Container that holds slides.
+            PhotoSwipe keeps only 3 of them in the DOM to save memory.
+            Don't modify these 3 pswp__item elements, data is added later on. -->
+<div class="pswp__container">
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+</div>
+<!-- Default (PhotoSwipeUI_Default) interface on top of sliding area. Can be changed. -->
+<div class="pswp__ui pswp__ui--hidden">
+<div class="pswp__top-bar">
+<!--  Controls are self-explanatory. Order can be changed. -->
+<div class="pswp__counter"></div>
+<button class="pswp__button pswp__button--close" title="Close (Esc)"></button>
+<button class="pswp__button pswp__button--share" style="display:none" title="Share"></button>
+<button class="pswp__button pswp__button--fs" title="Toggle fullscreen"></button>
+<button class="pswp__button pswp__button--zoom" title="Zoom in/out"></button>
+<!-- Preloader demo http://codepen.io/dimsemenov/pen/yyBWoR -->
+<!-- element will get class pswp__preloader--active when preloader is running -->
+<div class="pswp__preloader">
+<div class="pswp__preloader__icn">
+<div class="pswp__preloader__cut">
+<div class="pswp__preloader__donut"></div>
+</div>
+</div>
+</div>
+</div>
+<div class="pswp__share-modal pswp__share-modal--hidden pswp__single-tap">
+<div class="pswp__share-tooltip"></div>
+</div>
+<button class="pswp__button pswp__button--arrow--left" title="Previous (arrow left)">
+</button>
+<button class="pswp__button pswp__button--arrow--right" title="Next (arrow right)">
+</button>
+<div class="pswp__caption">
+<div class="pswp__caption__center"></div>
+</div>
+</div>
+</div>
+</div>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.css" rel="stylesheet"/>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/default-skin/default-skin.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.js"></script>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe-ui-default.min.js"></script>
+<script>
+    function viewer_init() {
+        let pswpElement = document.querySelectorAll('.pswp')[0];
+        let $imgArr = document.querySelectorAll(('.article-entry img:not(.reward-img)'))
+
+        $imgArr.forEach(($em, i) => {
+            $em.onclick = () => {
+                // slider展开状态
+                // todo: 这样不好，后面改成状态
+                if (document.querySelector('.left-col.show')) return
+                let items = []
+                $imgArr.forEach(($em2, i2) => {
+                    let img = $em2.getAttribute('data-idx', i2)
+                    let src = $em2.getAttribute('data-target') || $em2.getAttribute('src')
+                    let title = $em2.getAttribute('alt')
+                    // 获得原图尺寸
+                    const image = new Image()
+                    image.src = src
+                    items.push({
+                        src: src,
+                        w: image.width || $em2.width,
+                        h: image.height || $em2.height,
+                        title: title
+                    })
+                })
+                var gallery = new PhotoSwipe(pswpElement, PhotoSwipeUI_Default, items, {
+                    index: parseInt(i)
+                });
+                gallery.init()
+            }
+        })
+    }
+    viewer_init()
+</script>
+<!-- MathJax -->
+<!-- Katex -->
+<!-- busuanzi  -->
+<script src="/js/busuanzi-2.3.pure.min.js"></script>
+<!-- ClickLove -->
+<!-- ClickBoom1 -->
+<script src="https://cdn.staticfile.org/animejs/3.2.1/anime.min.js"></script>
+<script src="/js/clickBoom1.js"></script>
+<!-- ClickBoom2 -->
+<!-- CodeCopy -->
+<link href="/css/clipboard.css" rel="stylesheet">
+<script src="https://cdn.staticfile.org/clipboard.js/2.0.10/clipboard.min.js"></script>
+<script>
+  function wait(callback, seconds) {
+    var timelag = null;
+    timelag = window.setTimeout(callback, seconds);
+  }
+  !function (e, t, a) {
+    var initCopyCode = function(){
+      var copyHtml = '';
+      copyHtml += '<button class="btn-copy" data-clipboard-snippet="">';
+      copyHtml += '<i class="ri-file-copy-2-line"></i><span>COPY</span>';
+      copyHtml += '</button>';
+      $(".highlight .code pre").before(copyHtml);
+      $(".article pre code").before(copyHtml);
+      var clipboard = new ClipboardJS('.btn-copy', {
+        target: function(trigger) {
+          return trigger.nextElementSibling;
+        }
+      });
+      clipboard.on('success', function(e) {
+        let $btn = $(e.trigger);
+        $btn.addClass('copied');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-checkbox-circle-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPIED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-checkbox-circle-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+      clipboard.on('error', function(e) {
+        e.clearSelection();
+        let $btn = $(e.trigger);
+        $btn.addClass('copy-failed');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-time-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPY FAILED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-time-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+    }
+    initCopyCode();
+  }(window, document);
+</script>
+<!-- CanvasBackground -->
+<script>
+  if (window.mermaid) {
+    mermaid.initialize({ theme: "forest" });
+  }
+</script>
+<style>
+    #music {
+        position: fixed;
+        right: 15px;
+        bottom: 0;
+        z-index: 998;
+    }
+</style>
+</link></div>
+</body>
+</html>

@@ -1,0 +1,526 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>AI 到底发展到哪种程度了？从大厂论文与实验室数据看“锯齿状前沿” | 艺术码畜</title>
+<meta content="hexo-theme-ayer" name="generator"/>
+<link href="/favicon.ico" rel="shortcut icon"/>
+<link href="/dist/main.css" rel="stylesheet"/>
+<link href="/css/fonts/remixicon.css" rel="stylesheet"/>
+<link href="/css/custom.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/pace/1.2.4/pace.min.js"></script>
+<!-- Global site tag (gtag.js) - Google Analytics -->
+<script async="" src="https://www.googletagmanager.com/gtag/js?id=G-G16F14RTRN"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-G16F14RTRN');
+</script>
+<script>
+var _hmt = _hmt || [];
+(function() {
+	var hm = document.createElement("script");
+	hm.src = "https://hm.baidu.com/hm.js?f5e6c5b5d28b6bff1c9eb1fcf7f6862b";
+	var s = document.getElementsByTagName("script")[0];
+	s.parentNode.insertBefore(hm, s);
+})();
+</script>
+<!-- mermaid -->
+<link href="/atom.xml" rel="alternate" title="艺术码畜" type="application/atom+xml"/>
+<meta content="结合 DeepSeek-R1、Google DeepMind（IMO 金牌与 AlphaEvolve）、METR 任务时间地平线、Stanford HAI AI Index、Anthropic Economic Index 与 OpenAI（SWE-Lancer / PaperBench / GDPval）及 FrontierMath / HLE / ARC-AGI-2 公开论文数据，拆解当前 AI 在可验证闭环与开放真实世界之间的“锯齿状前沿”，并附离线 Vue 3 + TypeScript 任务可行性推演工作台。" name="description"/><link href="https://mengfeng.github.io/2026/12/25/ai-progress-frontier-labs-papers-data/" rel="canonical"/><meta content="AI 到底发展到哪种程度了？从大厂论文与实验室数据看“锯齿状前沿”" property="og:title"/><meta content="结合 DeepSeek-R1、Google DeepMind（IMO 金牌与 AlphaEvolve）、METR 任务时间地平线、Stanford HAI AI Index、Anthropic Economic Index 与 OpenAI（SWE-Lancer / PaperBench / GDPval）及 FrontierMath / HLE / ARC-AGI-2 公开论文数据，拆解当前 AI 在可验证闭环与开放真实世界之间的“锯齿状前沿”，并附离线 Vue 3 + TypeScript 任务可行性推演工作台。" property="og:description"/><meta content="https://mengfeng.github.io/2026/12/25/ai-progress-frontier-labs-papers-data/" property="og:url"/><link href="/css/article-tech.css" rel="stylesheet"/><meta content="https://mengfeng.github.io/images/ai-progress-frontier-labs-papers-data/cover.webp" property="og:image"/></head>
+<body class="agent-tech">
+<div id="app">
+<canvas class="fireworks"></canvas>
+<style>
+        .fireworks {
+          position: fixed;
+          left: 0;
+          top: 0;
+          z-index: 99999;
+          pointer-events: none;
+        }
+      </style>
+<main class="content on">
+<section class="outer">
+<article class="article article-type-post" data-scroll-reveal="" id="post-2026-12-25-ai-progress-frontier-labs-papers-data" itemprop="blogPost" itemscope="">
+<div class="article-inner">
+<header class="article-header">
+<h1 class="article-title sea-center" itemprop="name" style="border-left:0">AI 到底发展到哪种程度了？从大厂论文与实验室数据看“锯齿状前沿”</h1>
+</header>
+<div class="article-meta"><a class="article-date" href="/2026/12/25/ai-progress-frontier-labs-papers-data/"><time datetime="2026-12-25T01:35:58.426507Z" itemprop="datePublished">2026-12-25</time></a><div class="article-category"><a class="article-category-link" href="/categories/AI-Agent/">AI Agent</a></div></div>
+<div class="tocbot"></div>
+<div class="article-entry" itemprop="articleBody"><p>聊到“AI 到底发展到哪种程度了”，眼下网上很容易分裂成两个极端：一边看着各种奥数金牌、编程榜逼近满分的战报，觉得 AGI 明天就要接管一切；另一边看着业务线上 Agent 动不动理解错历史代码、在多步任务里中途翻车，又觉得 AI 也就停在聊天辅助，早就撞墙了。</p>
+<p>如果把各大实验室近两年公开发表的论文和评估数据摊在桌面上，你会发现这两个判断都只看到了半张图。最贴近事实的描述，是研究界常说的**“锯齿状前沿（Jagged Frontier）”**——<strong>只要任务存在明确、可自动运行的校验器（单元测试、数学判题器、形式化适应度函数），AI 已经能冲到人类竞赛金牌甚至发现新算法的高度；可一旦进入低可验证、上下文高度耦合、需要承担真实商业后果的开放任务，它的可靠性依然会骤降</strong>。</p>
+<p>本文结合 DeepSeek-R1、Google DeepMind（IMO 金牌与 AlphaEvolve）、METR 任务时间地平线、Stanford HAI AI Index、Anthropic Economic Index、OpenAI（SWE-Lancer / PaperBench / GDPval），以及 FrontierMath、ARC-AGI-2 与 Humanity’s Last Exam（HLE）的公开论文与报告数据，盘点 AI 能力的真实水位，并附一个完全离线的 Vue 3 + TypeScript 任务可行性推演工作台。需要提前说明：<strong>文中表格与卡片引用的均是已发表的公开论文/报告数据；交互工作台中的时间地平线外推与成功率估算则是简化教学模型，仅用于建立直觉，不代表真实模型线上实测或对未来的预测</strong>。</p>
+<p><a href="/examples/ai-progress-frontier-labs-papers-data/">打开 Vue 推演工作台</a> · <a href="/examples/ai-progress-frontier-labs-papers-data/source.zip">下载完整源码</a></p>
+<figure class="tech-figure"><img alt="手绘圆滚滚的青色小机器人戴着黄铜天线坐在阳光木桌前，正用黄铜单筒望远镜观察桌上一座起伏锯齿状的纸质与水晶地形沙盘，一侧是高耸明亮、带阶梯的纸山，另一侧是笼罩在薄雾中、架着木质脚手架的未知山峰。" height="1024" src="/images/ai-progress-frontier-labs-papers-data/cover.webp" width="1536"/><figcaption>图 1　“锯齿状前沿”隐喻：一侧明亮陡峭的阶梯纸山代表可自动校验任务上的高速突破，另一侧雾中未绘制完的山峰与木质脚手架，则对应开放真实世界里仍需人工搭桥与核验的长程任务。</figcaption></figure>
+<h2 id="section-1"><a class="headerlink" href="#section-1" title="一张表看懂大厂论文与实验室数据的四个坐标"></a>一张表看懂大厂论文与实验室数据的四个坐标</h2>
+<p>与其听碎片化的自媒体结论，不如直接看四个维度上各家实验室给出的一手数据：</p>
+<table>
+<thead>
+<tr>
+<th>观察维度</th>
+<th>代表论文 / 报告</th>
+<th>核心实测数据</th>
+<th>这组数据真正说明了什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>推理与科学发现</td>
+<td><a href="https://arxiv.org/abs/2501.12948">DeepSeek-R1（arXiv / Nature）</a> · <a href="https://arxiv.org/abs/2506.13131">AlphaEvolve（arXiv）</a></td>
+<td>纯强化学习（RLVR）解锁自反思与回溯；Gemini Deep Think 在 4.5h 时限内自然语言端到端解出 IMO 5/6 题（35/42 金牌线）；AlphaEvolve 找到 4×4 复矩阵 48 次乘法算法（打破 Strassen 56 年纪录），并在 Borg 调度上持续回收约 <strong>0.7%</strong> 集群算力</td>
+<td>当问题具备客观、快速的自动评估器时，模型已经从“复述知识”迈向“自主搜索并改进算法”</td>
+</tr>
+<tr>
+<td>软件工程与自主时长</td>
+<td><a href="https://arxiv.org/abs/2503.14499">METR Time Horizon（NeurIPS 2025）</a> · <a href="https://metr.org/">METR 追踪器</a></td>
+<td><strong>50% 完成率时间地平线</strong>自 2019 年起约每 7 个月翻倍（2025 初约 50–110 分钟），后续 2025–2026 TH 1.1 子集翻倍节奏缩短至约 3–6 个月，迈入多小时级</td>
+<td>长程多步可靠性在指数改善；但“50% 成功率”离生产所需的 80%–95% 可靠性仍有很大剪刀差</td>
+</tr>
+<tr>
+<td>成本与经济落地</td>
+<td><a href="https://hai.stanford.edu/ai-index">Stanford HAI AI Index</a> · <a href="https://www.anthropic.com/economic-index">Anthropic Economic Index</a></td>
+<td>GPT-3.5 同级推理成本在 2022-11 至 2024-10 下降 <strong>&gt;280 倍</strong>（约 $20 → &lt;$0.07 / 百万 Token）；SWE-bench 从 2023 年 4.4% 逼近人类基线；Anthropic 测得 SWE-bench Verified 80%+、SWE-bench Pro ~70%、OSWorld-Verified 80%+</td>
+<td>算力成本断崖式下跌，但真实企业仍存在巨大“能力悬置”，资深用户的提示与校验能力决定了落地收益</td>
+</tr>
+<tr>
+<td>真实市场与未解前沿</td>
+<td><a href="https://arxiv.org/abs/2502.12115">SWE-Lancer</a> · <a href="https://arxiv.org/abs/2504.01848">PaperBench</a> · <a href="https://arxiv.org/abs/2510.04374">GDPval</a> · <a href="https://arxiv.org/abs/2411.04872">FrontierMath</a> · <a href="https://arcprize.org/">ARC-AGI-2</a> · <a href="https://arxiv.org/abs/2501.14249">HLE</a></td>
+<td>SWE-Lancer 覆盖 1,400+ Upwork 任务（$1M 真实报酬）；PaperBench（20 篇 ICML 2024 论文，8,316 细项）早期代理仅约 <strong>21.0%</strong>；GDPval 覆盖 9 大 GDP 行业 44 职业；FrontierMath 从 &lt;2% 升至 &gt;50%（人类团队约 30%–50%）；ARC-AGI-2 升至 94%–97% 趋于饱和；HLE 仍停在 <strong>~35%–38%</strong></td>
+<td>旧静态榜单每 1–2 年就会被攻克，而跨学科专家判断、开放科研复现与高耦合真实交付仍是硬骨头</td>
+</tr>
+</tbody>
+</table>
+<p>把这张表竖着读一遍，趋势非常清晰：<strong>AI 正在以惊人的速度横扫“封闭、可自动判分、反馈周期短”的高智商赛道，同时把价格压低了两个数量级以上</strong>。DeepSeek-R1 证明了不需要堆砌海量人工思维轨迹，仅靠可验证奖励的强化学习就能让开源权重涌现反思与纠错；Google DeepMind 则在 <a href="https://deepmind.google/discover/blog/alphaevolve-a-gemini-powered-coding-agent-for-designing-advanced-algorithms/">AlphaEvolve 博客</a> 与论文中证明，把大模型接到自动评估器上形成进化循环，已经能直接改进真实数据中心调度和硬件电路。</p>
+<h2 id="section-2"><a class="headerlink" href="#section-2" title="为什么“跑分逼近满分”和“落地还会翻车”同时发生"></a>为什么“跑分逼近满分”和“落地还会翻车”同时发生</h2>
+<p>既然奥数能拿金牌、SWE-bench Verified 和 ARC-AGI-2 都逼近饱和，为什么回到公司代码库里，很多团队依然觉得“离全自动干活差得远”？核心原因有三层：</p>
+<div class="tech-code"><div class="tech-code-label">Text</div><pre><code class="language-text">同样是前沿模型，为什么体感差异如此悬殊？
+  ├─ [1] 可验证闭环 vs 开放判断：
+  │      ├─ 数学/单测/算法评估器 ─▶ 可反复试错、奖励信号清晰（AlphaEvolve / RLVR 主场）
+  │      └─ 需求澄清/科研复现/跨部门交付 ─▶ 目标模糊、无廉价判题器（PaperBench / HLE 缺口）
+  ├─ [2] 50% vs 95% 可靠性剪刀差（METR 曲线）：
+  │      ├─ 50% 地平线 ≈ 2 小时（实验评估里“跑两回成一回”）
+  │      └─ 80% / 95% 生产可用时长 ─▶ 随逻辑曲线陡峭压缩至十几到几十分钟
+  └─ [3] 绿地基准 vs 棕地历史上下文：
+         ├─ 独立清洗后的单仓库 Issue（SWE-bench Verified 80%–94%+）
+         └─ 强耦合老系统 + 隐性业务约定（SWE-bench Pro ~70% / 生产“能力悬置”）
+</code></pre></div>
+<p><strong>第一层是“有没有廉价的自动校验器”</strong>。强化学习与测试时算力（test-time compute）最擅长的不是一锤定音，而是在毫秒到秒级内试错并自我修正。单测、编译器、形式化证明器和适应度函数给模型装上了极其锐利的“反馈雷达”；而企业里大量工作——比如“这个字段到底算不算坏账”“这份技术方案有没有踩到历史兼容雷区”——根本没有现成的自动判分脚本，模型再聪明也很难靠纯自我博弈收敛。</p>
+<p><strong>第二层是“50% 成功率和 95% 成功率之间差着量级”</strong>。METR 论文最有价值的地方，在于它没有只报一个总分，而是刻画了任务耗时和成功率的关系。一个在 50% 成功率下能完成 2 小时任务的 Agent，听起来已经能替你干一下午活了；但按典型的逻辑衰减曲线折算，当你要求生产流程达到 <strong>80% 或 95% 可靠性</strong>时，它能稳妥独自完成的任务长度会骤降到三十多分钟甚至十几分钟。这也是为什么 Stanford HAI 2026 报告一方面记录了 SWE-bench Verified 逼近满值，另一方面仍反复强调真实企业生产环境的锯齿状落差。</p>
+<p><strong>第三层是“基准饱和”与“能力悬置”的错位</strong>。从 MMLU 到 SWE-bench Verified 再到 ARC-AGI-2，静态基准几乎都在一两年内被快速打穿，导致很多人误以为“模型在所有维度都通关了”。事实上，Anthropic Economic Index 的真实遥测数据提醒我们，哪怕在已经具备能力的领域，<strong>团队的学习曲线、上下文工程和流程重构速度也远远滞后于模型迭代</strong>；同时像 PaperBench 这样要求从零复现 ICML 论文（8,316 个评分细项）的任务，早期前沿代理也只拿到约 21% 左右，和人类机器学习博士依然差距明显。</p>
+<h2 id="section-3"><a class="headerlink" href="#section-3" title="用离线推演工作台把“任务可行性”算清楚"></a>用离线推演工作台把“任务可行性”算清楚</h2>
+<p>为了把上面这些论文指标变成工程团队能亲手调节的直觉，我写了一个纯离线的 Vue 3 + TypeScript 推演工作台（工作区 <code>FRONTIER-LAB-625</code>、评估单 <code>ASSESS-625</code>）。它的核心逻辑在 <code>demo/src/core.ts</code> 中，用简单的逻辑曲线演示 <strong>50% 地平线外推、目标可靠性剪刀差、可验证度修正与棕地耦合惩罚</strong>，并专门设置了四道诊断门控拦截非法口径和“基准饱和幻觉”：</p>
+<div class="tech-code"><div class="tech-code-label">ts</div><pre><code class="language-ts"><span class="kd">const</span><span class="w"> </span><span class="nx">projectedHorizon50Min</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">round1</span><span class="p">(</span>
+<span class="w">  </span><span class="nx">input</span><span class="p">.</span><span class="nx">baselineHorizon50Min</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="nb">Math</span><span class="p">.</span><span class="nx">pow</span><span class="p">(</span><span class="mf">2</span><span class="p">,</span><span class="w"> </span><span class="nx">input</span><span class="p">.</span><span class="nx">monthsAhead</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="nx">input</span><span class="p">.</span><span class="nx">doublingMonths</span><span class="p">),</span>
+<span class="p">)</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">r</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">input</span><span class="p">.</span><span class="nx">targetReliabilityPct</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="mf">100</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">reliabilityRatio</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">Math</span><span class="p">.</span><span class="nx">pow</span><span class="p">((</span><span class="mf">1</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="nx">r</span><span class="p">)</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="nx">r</span><span class="p">,</span><span class="w"> </span><span class="mf">1</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="nx">LOGISTIC_STEEPNESS</span><span class="p">)</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">verifiabilityFactor</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">round1</span><span class="p">((</span><span class="mf">0.55</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="mf">0.6</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="p">(</span><span class="nx">input</span><span class="p">.</span><span class="nx">verifiabilityScore</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="mf">100</span><span class="p">))</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mf">100</span><span class="p">)</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="mf">100</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">brownfieldFactor</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">round1</span><span class="p">((</span><span class="mf">1</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="mf">0.55</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="p">(</span><span class="nx">input</span><span class="p">.</span><span class="nx">brownfieldCouplingPct</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="mf">100</span><span class="p">))</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mf">100</span><span class="p">)</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="mf">100</span>
+
+<span class="kd">const</span><span class="w"> </span><span class="nx">effectiveHorizon50Min</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">round1</span><span class="p">(</span><span class="nx">projectedHorizon50Min</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="nx">verifiabilityFactor</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="nx">brownfieldFactor</span><span class="p">)</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">effectiveHorizonAtTargetMin</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">round1</span><span class="p">(</span><span class="nx">effectiveHorizon50Min</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="nx">reliabilityRatio</span><span class="p">)</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">effectiveSuccessPct</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">round1</span><span class="p">(</span>
+<span class="w">  </span><span class="p">(</span><span class="mf">1</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="p">(</span><span class="mf">1</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="nb">Math</span><span class="p">.</span><span class="nx">pow</span><span class="p">(</span><span class="nx">input</span><span class="p">.</span><span class="nx">humanMinutes</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="nb">Math</span><span class="p">.</span><span class="nx">max</span><span class="p">(</span><span class="mf">0.1</span><span class="p">,</span><span class="w"> </span><span class="nx">effectiveHorizon50Min</span><span class="p">),</span><span class="w"> </span><span class="nx">LOGISTIC_STEEPNESS</span><span class="p">)))</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mf">100</span><span class="p">,</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>在默认基线（50% 地平线 120 分钟、陡峭度 <code>1.2</code>）下，当你把目标可靠性从 <code>50%</code> 拉高到 <code>80%</code> 或 <code>95%</code>，等效时长系数会分别掉到约 <code>0.31x</code> 和 <code>0.09x</code>。你可以切换工作台里的 6 组预设剧本感受这种差距：</p>
+<ul>
+<li><strong>剧本 1（单测闭环修 Bug）</strong>：25 分钟任务、可验证度 92、低耦合，落入 <code>autopilot_ready</code>，零预警。</li>
+<li><strong>剧本 2（多文件老旧仓库重构）</strong>：120 分钟任务、高棕地耦合 70%，落入 <code>human_in_loop</code> 并提示需要人工拆分和评审。</li>
+<li><strong>剧本 3（PaperBench 类科研复现）</strong>：480 分钟、低可验证度 30%，落入 <code>frontier_gap</code>。</li>
+<li><strong>剧本 4（迷信榜单高分无人值守）</strong>：勾选“按 SWE-bench 高分直接全自动上线”却面对低可验证高耦合任务，直接命中 <code>BENCHMARK_SATURATION_TRAP</code>。</li>
+<li><strong>剧本 5（95% 高可靠审批）</strong>：把 2 小时 50% 地平线误套用到 95% 可靠性目标，直观暴露可靠性剪刀差。</li>
+<li><strong>剧本 6（非法口径阻断）</strong>：输入负耗时、105% 可靠性或 0 翻倍周期，系统进入 <code>blocked</code> 状态并阻断暂存草稿（<code>400</code>）。</li>
+</ul>
+<p>点击“一键恢复/收敛方案”可将所有剧本修复为合法、无饱和幻觉且带人工检查点的方案；随后可测试基于 <code>workspaceId</code> 和 <code>revision</code> 的乐观锁草稿流转（<code>rev 1 -&gt; rev 2</code>、拦截 <code>403</code> 跨工作区与 <code>409</code> 过期修订号提交），并对照工作台底部的 8 张实验室证据卡片与 5 项评估就绪度自检。</p>
+<h2 id="section-4"><a class="headerlink" href="#section-4" title="看懂实验室数据时的四个边界与常见误读"></a>看懂实验室数据时的四个边界与常见误读</h2>
+<p>阅读这类前沿进度报告时，有四条边界务必牢记：</p>
+<ol>
+<li><strong>教学模型与真实实测边界</strong>：工作台里的逻辑衰减系数 <code>1.2</code>、可验证度与棕地修正系数都是为了演示趋势而设计的简化教学参数，<strong>不能</strong>拿它算出某个具体模型在自家业务上的真实成功率承诺。</li>
+<li><strong>避免把已饱和静态榜单当选型唯一标尺</strong>：像早期 MMLU、甚至正在逼近饱和的 SWE-bench Verified 和 ARC-AGI-2，越来越难区分工程真实体感。团队更应补充接近 SWE-bench Pro、SWE-Lancer、GDPval 形态的私有回归集。</li>
+<li><strong>50% 时间地平线不等于无人值守时长</strong>：任何高风险写操作（发布、付款、数据库变更、核心审批）都不能拿 50% 地平线拍板，必须以目标可靠性、自动回滚与人工确认门控为准。</li>
+<li><strong>评估分数依赖 Harness 与推理预算</strong>：同样一个模型，在单轮问答、带 Bash 沙箱多轮重试或并行思考（如 Deep Think / test-time compute）下的表现可以差出数倍。引用任何论文分数时，最好同时看清它有没有用工具、给了多少思考时间和重试次数。</li>
+</ol>
+<h2 id="section-5"><a class="headerlink" href="#section-5" title="离线验证与独立构建结果"></a>离线验证与独立构建结果</h2>
+<p>为确认推演逻辑、边界拦截与构建产物一致性，我在离线环境下运行了 TypeScript 类型检查（<code>./node_modules/.bin/tsc --noEmit</code>）、12 项 Node 内置测试（<code>node build.mjs --test</code>）以及生产构建（<code>node build.mjs</code>）：</p>
+<ul>
+<li><strong>证据快照与剧本判定</strong>：验证 8 条实验室快照均附真实 HTTPS 来源；剧本 1–6 分别准确落入 <code>autopilot_ready</code>、<code>human_in_loop</code>、<code>frontier_gap</code>（含 <code>BENCHMARK_SATURATION_TRAP</code>）、可靠性剪刀差预警与 <code>blocked</code>。</li>
+<li><strong>指数外推与一键收敛</strong>：验证 50% 时间地平线在翻倍周期处精确翻倍；<code>buildRecommendedMitigation</code> 可修复全部 6 组剧本并消除阻断与饱和幻觉。</li>
+<li><strong>乐观锁草稿与独立重现</strong>：验证草稿状态机拦截阻断态 <code>400</code>、跨工作区 <code>403</code> 与过期修订号 <code>409</code> 并完成 <code>rev 1 -&gt; rev 2</code>；5 项就绪度自检计数准确；<code>source.zip</code> 解压到全新临时目录后离线构建的 <code>app.js</code> 与草稿目录产物 SHA-256 逐字节一致。</li>
+</ul>
+</div>
+<!-- copyright -->
+<div class="declare">
+<ul class="post-copyright">
+<li>
+<i class="ri-copyright-line"></i>
+<strong>Copyright： </strong>
+
+          Copyright is owned by the author. For commercial reprints, please contact the author for authorization. For non-commercial reprints, please indicate the source.
+
+        </li>
+</ul>
+</div>
+<footer class="article-footer">
+<div class="share-btn">
+<span class="share-sns share-outer">
+<i class="ri-share-forward-line"></i>
+        分享
+      </span>
+<div class="share-wrap">
+<i class="arrow"></i>
+<div class="share-icons">
+<a class="weibo share-sns" data-type="weibo" href="javascript:;">
+<i class="ri-weibo-fill"></i>
+</a>
+<a class="weixin share-sns wxFab" data-type="weixin" href="javascript:;">
+<i class="ri-wechat-fill"></i>
+</a>
+<a class="qq share-sns" data-type="qq" href="javascript:;">
+<i class="ri-qq-fill"></i>
+</a>
+<a class="douban share-sns" data-type="douban" href="javascript:;">
+<i class="ri-douban-line"></i>
+</a>
+<!-- <a class="qzone share-sns" href="javascript:;" data-type="qzone">
+            <i class="icon icon-qzone"></i>
+          </a> -->
+<a class="facebook share-sns" data-type="facebook" href="javascript:;">
+<i class="ri-facebook-circle-fill"></i>
+</a>
+<a class="twitter share-sns" data-type="twitter" href="javascript:;">
+<i class="ri-twitter-fill"></i>
+</a>
+<a class="google share-sns" data-type="google" href="javascript:;">
+<i class="ri-google-fill"></i>
+</a>
+</div>
+</div>
+</div>
+<div class="wx-share-modal">
+<a class="modal-close" href="javascript:;"><i class="ri-close-circle-line"></i></a>
+<p>扫一扫，分享到微信</p>
+<div class="wx-qrcode">
+<img alt="微信分享二维码" src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&amp;data=https%3A%2F%2Fmengfeng.github.io%2F2026%2F12%2F25%2Fai-progress-frontier-labs-papers-data%2F"/>
+</div>
+</div>
+<div id="share-mask"></div>
+<ul class="article-tag-list" itemprop="keywords"><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/AI%E8%A7%82%E5%AF%9F/" rel="tag">AI观察</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/%E5%89%8D%E6%B2%BF%E8%AE%BA%E6%96%87/" rel="tag">前沿论文</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Benchmark/" rel="tag">Benchmark</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Agent/" rel="tag">Agent</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Vue/" rel="tag">Vue</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/TypeScript/" rel="tag">TypeScript</a></li></ul>
+</footer>
+</div>
+<nav class="article-nav">
+<a class="article-nav-link" href="/2026/12/23/realtime-voice-video-barge-in-session-guard/">
+<strong class="article-nav-caption">下一篇</strong>
+<div class="article-nav-title">做实时语音和视频 Agent，为什么一插嘴就串台、2 分钟就断连还泄露密钥？拆解 OpenAI Realtime 与 Gemini Live 鉴权、打断截断与会话续传守卫</div>
+</a>
+</nav>
+<link href="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.js"></script>
+<script src="https://cdn.staticfile.org/blueimp-md5/2.19.0/js/md5.min.js"></script>
+</article>
+</section>
+<footer class="footer">
+<div class="outer">
+<ul>
+<li>
+        Copyrights ©
+        2022-2026
+        <i class="ri-heart-fill heart_icon"></i> alan_mf
+      </li>
+</ul>
+<ul>
+<li>
+</li>
+</ul>
+<ul>
+<li>
+<span aria-label="全站访问统计" class="site-stats" role="group">
+<span class="site-stat"><i aria-hidden="true" class="ri-user-3-fill"></i><span class="site-stat-label">全站访客</span><span class="site-stat-value" id="busuanzi_value_site_uv">—</span></span>
+<span class="site-stat"><i aria-hidden="true" class="ri-eye-fill"></i><span class="site-stat-label">累计浏览</span><span class="site-stat-value" id="busuanzi_value_site_pv">—</span></span>
+<span class="site-stats-status" role="status">统计加载中…</span>
+</span>
+</li>
+</ul>
+<ul>
+</ul>
+<ul>
+</ul>
+<ul>
+<li>
+<!-- cnzz统计 -->
+<script src="https://s9.cnzz.com/z_stat.php?id=1278069914&amp;web_id=1278069914" type="text/javascript"></script>
+</li>
+</ul>
+</div>
+</footer>
+</main>
+<div class="float_btns">
+<div class="totop" id="totop">
+<i class="ri-arrow-up-line"></i>
+</div>
+<div class="todark" id="todark">
+<i class="ri-moon-line"></i>
+</div>
+</div>
+<aside class="sidebar on">
+<button aria-label="切换导航菜单" class="navbar-toggle"></button>
+<nav class="navbar">
+<div class="logo">
+<a href="/"><img alt="艺术码畜" src="/images/ayer-side.svg"/></a>
+</div>
+<ul class="nav nav-main">
+<li class="nav-item">
+<a class="nav-item-link" href="/">主页</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/archives">归档</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/categories">分类</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags">标签</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags/%E6%97%85%E8%A1%8C/">旅行</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="https://www.zcool.com.cn/u/21686563" rel="noopener" target="_blank">摄影</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/friends">友链</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/about">关于我</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/player">播放器</a>
+</li>
+</ul>
+</nav>
+<nav class="navbar navbar-bottom">
+<ul class="nav">
+<li class="nav-item">
+<button aria-label="搜索文章" class="nav-item-link nav-item-search" title="搜索文章" type="button">
+<i aria-hidden="true" class="ri-search-line"></i>
+</button>
+<a class="nav-item-link" href="/atom.xml" target="_blank" title="RSS Feed">
+<i class="ri-rss-line"></i>
+</a>
+</li>
+</ul>
+</nav>
+<div class="search-form-wrap">
+<div class="local-search local-search-plugin">
+<input aria-label="搜索文章" class="local-search-input" id="local-search-input" placeholder="搜索文章..." type="search"/>
+<div class="local-search-result" id="local-search-result"></div>
+</div>
+</div>
+</aside>
+<div id="mask"></div>
+<!-- #reward -->
+<div id="reward">
+<span class="close"><i class="ri-close-line"></i></span>
+<p class="reward-p"><i class="ri-cup-line"></i>请我喝杯咖啡吧~</p>
+<div class="reward-box">
+<div class="reward-item">
+<img alt="支付宝收款码" class="reward-img" src="/images/zfb.jpeg"/>
+<span class="reward-type">支付宝</span>
+</div>
+<div class="reward-item">
+<img alt="微信收款码" class="reward-img" src="/images/wx.jpeg"/>
+<span class="reward-type">微信</span>
+</div>
+</div>
+</div>
+<script src="/js/jquery-3.6.0.min.js"></script>
+<script src="/js/lazyload.min.js"></script>
+<!-- Tocbot -->
+<script src="/js/tocbot.min.js"></script>
+<script>
+  tocbot.init({
+    tocSelector: ".tocbot",
+    contentSelector: ".article-entry",
+    headingSelector: "h1, h2, h3, h4, h5, h6",
+    hasInnerContainers: true,
+    scrollSmooth: true,
+    scrollContainer: "main",
+    positionFixedSelector: ".tocbot",
+    positionFixedClass: "is-position-fixed",
+    fixedSidebarOffset: "auto",
+  });
+</script>
+<script src="/dist/main.js"></script>
+<!-- ImageViewer -->
+<!-- Root element of PhotoSwipe. Must have class pswp. -->
+<div aria-hidden="true" class="pswp" role="dialog" tabindex="-1">
+<!-- Background of PhotoSwipe.
+         It's a separate element as animating opacity is faster than rgba(). -->
+<div class="pswp__bg"></div>
+<!-- Slides wrapper with overflow:hidden. -->
+<div class="pswp__scroll-wrap">
+<!-- Container that holds slides.
+            PhotoSwipe keeps only 3 of them in the DOM to save memory.
+            Don't modify these 3 pswp__item elements, data is added later on. -->
+<div class="pswp__container">
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+</div>
+<!-- Default (PhotoSwipeUI_Default) interface on top of sliding area. Can be changed. -->
+<div class="pswp__ui pswp__ui--hidden">
+<div class="pswp__top-bar">
+<!--  Controls are self-explanatory. Order can be changed. -->
+<div class="pswp__counter"></div>
+<button class="pswp__button pswp__button--close" title="Close (Esc)"></button>
+<button class="pswp__button pswp__button--share" style="display:none" title="Share"></button>
+<button class="pswp__button pswp__button--fs" title="Toggle fullscreen"></button>
+<button class="pswp__button pswp__button--zoom" title="Zoom in/out"></button>
+<!-- Preloader demo http://codepen.io/dimsemenov/pen/yyBWoR -->
+<!-- element will get class pswp__preloader--active when preloader is running -->
+<div class="pswp__preloader">
+<div class="pswp__preloader__icn">
+<div class="pswp__preloader__cut">
+<div class="pswp__preloader__donut"></div>
+</div>
+</div>
+</div>
+</div>
+<div class="pswp__share-modal pswp__share-modal--hidden pswp__single-tap">
+<div class="pswp__share-tooltip"></div>
+</div>
+<button class="pswp__button pswp__button--arrow--left" title="Previous (arrow left)">
+</button>
+<button class="pswp__button pswp__button--arrow--right" title="Next (arrow right)">
+</button>
+<div class="pswp__caption">
+<div class="pswp__caption__center"></div>
+</div>
+</div>
+</div>
+</div>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.css" rel="stylesheet"/>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/default-skin/default-skin.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.js"></script>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe-ui-default.min.js"></script>
+<script>
+    function viewer_init() {
+        let pswpElement = document.querySelectorAll('.pswp')[0];
+        let $imgArr = document.querySelectorAll(('.article-entry img:not(.reward-img)'))
+
+        $imgArr.forEach(($em, i) => {
+            $em.onclick = () => {
+                // slider展开状态
+                // todo: 这样不好，后面改成状态
+                if (document.querySelector('.left-col.show')) return
+                let items = []
+                $imgArr.forEach(($em2, i2) => {
+                    let img = $em2.getAttribute('data-idx', i2)
+                    let src = $em2.getAttribute('data-target') || $em2.getAttribute('src')
+                    let title = $em2.getAttribute('alt')
+                    // 获得原图尺寸
+                    const image = new Image()
+                    image.src = src
+                    items.push({
+                        src: src,
+                        w: image.width || $em2.width,
+                        h: image.height || $em2.height,
+                        title: title
+                    })
+                })
+                var gallery = new PhotoSwipe(pswpElement, PhotoSwipeUI_Default, items, {
+                    index: parseInt(i)
+                });
+                gallery.init()
+            }
+        })
+    }
+    viewer_init()
+</script>
+<!-- MathJax -->
+<!-- Katex -->
+<!-- busuanzi  -->
+<script src="/js/busuanzi-2.3.pure.min.js"></script>
+<!-- ClickLove -->
+<!-- ClickBoom1 -->
+<script src="https://cdn.staticfile.org/animejs/3.2.1/anime.min.js"></script>
+<script src="/js/clickBoom1.js"></script>
+<!-- ClickBoom2 -->
+<!-- CodeCopy -->
+<link href="/css/clipboard.css" rel="stylesheet">
+<script src="https://cdn.staticfile.org/clipboard.js/2.0.10/clipboard.min.js"></script>
+<script>
+  function wait(callback, seconds) {
+    var timelag = null;
+    timelag = window.setTimeout(callback, seconds);
+  }
+  !function (e, t, a) {
+    var initCopyCode = function(){
+      var copyHtml = '';
+      copyHtml += '<button class="btn-copy" data-clipboard-snippet="">';
+      copyHtml += '<i class="ri-file-copy-2-line"></i><span>COPY</span>';
+      copyHtml += '</button>';
+      $(".highlight .code pre").before(copyHtml);
+      $(".article pre code").before(copyHtml);
+      var clipboard = new ClipboardJS('.btn-copy', {
+        target: function(trigger) {
+          return trigger.nextElementSibling;
+        }
+      });
+      clipboard.on('success', function(e) {
+        let $btn = $(e.trigger);
+        $btn.addClass('copied');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-checkbox-circle-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPIED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-checkbox-circle-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+      clipboard.on('error', function(e) {
+        e.clearSelection();
+        let $btn = $(e.trigger);
+        $btn.addClass('copy-failed');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-time-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPY FAILED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-time-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+    }
+    initCopyCode();
+  }(window, document);
+</script>
+<!-- CanvasBackground -->
+<script>
+  if (window.mermaid) {
+    mermaid.initialize({ theme: "forest" });
+  }
+</script>
+<style>
+    #music {
+        position: fixed;
+        right: 15px;
+        bottom: 0;
+        z-index: 998;
+    }
+</style>
+</link></div>
+</body>
+</html>

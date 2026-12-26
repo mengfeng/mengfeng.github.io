@@ -1,0 +1,561 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>多智能体一交接就丢上下文、死循环还越权？拆解 OpenAI、Claude 与 ADK 的 Handoff、上下文隔离与预算守卫 | 艺术码畜</title>
+<meta content="hexo-theme-ayer" name="generator"/>
+<link href="/favicon.ico" rel="shortcut icon"/>
+<link href="/dist/main.css" rel="stylesheet"/>
+<link href="/css/fonts/remixicon.css" rel="stylesheet"/>
+<link href="/css/custom.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/pace/1.2.4/pace.min.js"></script>
+<!-- Global site tag (gtag.js) - Google Analytics -->
+<script async="" src="https://www.googletagmanager.com/gtag/js?id=G-G16F14RTRN"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-G16F14RTRN');
+</script>
+<script>
+var _hmt = _hmt || [];
+(function() {
+	var hm = document.createElement("script");
+	hm.src = "https://hm.baidu.com/hm.js?f5e6c5b5d28b6bff1c9eb1fcf7f6862b";
+	var s = document.getElementsByTagName("script")[0];
+	s.parentNode.insertBefore(hm, s);
+})();
+</script>
+<!-- mermaid -->
+<link href="/atom.xml" rel="alternate" title="艺术码畜" type="application/atom+xml"/>
+<meta content="对照 OpenAI Agents SDK、Anthropic Claude Agent SDK / Managed Agents 与 Google ADK 官方多智能体文档，拆解 Handoff 与 Subagent 选型、inputFilter 上下文隔离、5 层/25 子线程与环路限制、防混淆代理人越权及预算熔断，并附离线 Vue 3 + TypeScript 四道守卫工作台。" name="description"/><link href="https://mengfeng.github.io/2026/12/26/multi-agent-handoff-context-isolation-guard/" rel="canonical"/><meta content="多智能体一交接就丢上下文、死循环还越权？拆解 OpenAI、Claude 与 ADK 的 Handoff、上下文隔离与预算守卫" property="og:title"/><meta content="对照 OpenAI Agents SDK、Anthropic Claude Agent SDK / Managed Agents 与 Google ADK 官方多智能体文档，拆解 Handoff 与 Subagent 选型、inputFilter 上下文隔离、5 层/25 子线程与环路限制、防混淆代理人越权及预算熔断，并附离线 Vue 3 + TypeScript 四道守卫工作台。" property="og:description"/><meta content="https://mengfeng.github.io/2026/12/26/multi-agent-handoff-context-isolation-guard/" property="og:url"/><link href="/css/article-tech.css" rel="stylesheet"/><meta content="https://mengfeng.github.io/images/multi-agent-handoff-context-isolation-guard/cover.webp" property="og:image"/></head>
+<body class="agent-tech">
+<div id="app">
+<canvas class="fireworks"></canvas>
+<style>
+        .fireworks {
+          position: fixed;
+          left: 0;
+          top: 0;
+          z-index: 99999;
+          pointer-events: none;
+        }
+      </style>
+<main class="content on">
+<section class="outer">
+<article class="article article-type-post" data-scroll-reveal="" id="post-2026-12-26-multi-agent-handoff-context-isolation-guard" itemprop="blogPost" itemscope="">
+<div class="article-inner">
+<header class="article-header">
+<h1 class="article-title sea-center" itemprop="name" style="border-left:0">多智能体一交接就丢上下文、死循环还越权？拆解 OpenAI、Claude 与 ADK 的 Handoff、上下文隔离与预算守卫</h1>
+</header>
+<div class="article-meta"><a class="article-date" href="/2026/12/26/multi-agent-handoff-context-isolation-guard/"><time datetime="2026-12-26T01:16:42.186285Z" itemprop="datePublished">2026-12-26</time></a><div class="article-category"><a class="article-category-link" href="/categories/AI-Agent/">AI Agent</a></div></div>
+<div class="tocbot"></div>
+<div class="article-entry" itemprop="articleBody"><p>把单 Agent 拆成“分诊路由 + 多个专家子 Agent”之后，很多团队在联调阶段最先遇到的并不是能力不够，而是三类极容易在灰度上线后才暴露的工程事故：</p>
+<p>第一类是<strong>上下文一交接就爆炸，或者干脆粘滞死循环</strong>——在 OpenAI Agents SDK 中，<a href="https://openai.github.io/openai-agents-js/guides/handoffs/"><code>handoff()</code></a> 默认会把截至交接时刻的<strong>完整对话历史</strong>转发给下一个 Agent；如果分诊节点刚做过十几轮工具检索和报错重试，下游专家的上下文窗口就会瞬间被无关噪声填满。而在 Google ADK 中，如果一个仅需单次核对的子 Agent 误配了 <code>transfer_to_agent</code> 却没有关闭 <code>disallow_transfer_to_parent</code>，下一轮用户输入会被框架“粘滞”留在这个子 Agent 里，或者和兄弟节点互相踢皮球，直接把调用链烧成死循环。</p>
+<p>第二类是<strong>嵌套层数与并发子线程撞上平台硬限，甚至引发上下文回流污染</strong>——Anthropic 在 <a href="https://platform.claude.com/docs/en/agent-sdk/subagents">Claude Agent SDK Subagents 文档</a> 与 <a href="https://platform.claude.com/docs/en/managed-agents">Claude Managed Agents 文档</a> 中明确要求：每个 Subagent 运行在独立上下文窗口中，只向父级回传精简摘要；同时嵌套深度存在 <strong>5 层硬上限</strong>（第 5 层会自动撤掉 <code>Agent</code> 工具），Managed Agents 单次会话层级最多管理 <strong>25 个子线程</strong>。如果业务层无限制地让子 Agent 递归派发任务，或者把父级全量原始日志重新灌入子线程，轻则触发平台截断，重则让主会话上下文迅速枯竭。</p>
+<p>第三类是**“混淆代理人（Confused Deputy）”越权升级**——当上游信息收集 Agent 刚刚读取过不可信外部网页或用户附件（其中潜藏间接提示注入），如果编排层没有先用 <code>input_filter</code> 剥离原始外部输入、也没有对交接参数做强类型 Schema 校验，就直接 Handoff 给持有退款、改单或外发邮件权限的下游 Agent，攻击指令就会顺着交接上下文直接触发高危写操作。</p>
+<p>本文对照 OpenAI、Anthropic 与 Google ADK 官方最新多智能体文档，拆解 <strong>Handoff 与 Agent-as-Tool 模式选型、上下文隔离过滤、循环拓扑收敛与预算/权限守卫</strong>的核心契约差异，并用 Vue 3 + TypeScript 实现一个完全离线的四道守卫与策略草稿工作台。参考来源：<a href="https://openai.github.io/openai-agents-js/guides/handoffs/">OpenAI Agents SDK Handoffs 指南（JS/TS）</a> · <a href="https://openai.github.io/openai-agents-python/handoffs/">OpenAI Agents SDK Handoffs（Python）</a> · <a href="https://openai.github.io/openai-agents-python/running_agents/">OpenAI Agents SDK Running Agents</a> · <a href="https://platform.claude.com/docs/en/agent-sdk/subagents">Anthropic Claude Agent SDK Subagents</a> · <a href="https://platform.claude.com/docs/en/managed-agents">Anthropic Claude Managed Agents</a> · <a href="https://www.anthropic.com/engineering/multi-agent-research-system">Anthropic 多智能体研究系统工程实践</a> · <a href="https://google.github.io/adk-docs/agents/multi-agents/">Google ADK Multi-Agent Systems</a> · <a href="https://google.github.io/adk-docs/context/">Google ADK Context Management</a>。文中虚构工作区 <code>ORCH-GUARD-626</code> 与策略单 <code>FLOW-626</code> 全部基于本地规则引擎与演示参数运算，不发起真实公网请求，也不调用真实在线模型接口或读取任何 API 密钥。</p>
+<p><a href="/examples/multi-agent-handoff-context-isolation-guard/">打开 Vue 守卫工作台</a> · <a href="/examples/multi-agent-handoff-context-isolation-guard/source.zip">下载完整源码</a></p>
+<figure class="tech-figure"><img alt="手绘圆滚滚的青色小机器人戴着黄铜天线坐在阳光木桌前，正把一封叠得整整齐齐的奶油色火漆摘要信封放进带黄铜滤网的玻璃气动管道，把杂乱废纸条过滤进铜丝废纸篓，再把干净信封传送给玻璃隔间里的铜青色助手小机器人，桌上摆着黄铜沙漏、步数表盘和带暖色提灯的锁定黄铜闸门。" height="1024" src="/images/multi-agent-handoff-context-isolation-guard/cover.webp" width="1536"/><figcaption>图 1　多智能体交接与上下文隔离隐喻：黄铜滤网把杂乱废纸条拦在气动管外、只送出整洁火漆摘要信封，对应inputFilter与 Subagent 摘要隔离；玻璃隔间对应独立上下文窗口；黄铜沙漏、表盘与带灯锁定闸门则对应maxTurns/maxBudgetUsd预算上限与高危写工具的人工确认门控。</figcaption></figure>
+<h2 id="section-1"><a class="headerlink" href="#section-1" title="三家多智能体交接与上下文隔离的核心契约差异"></a>三家多智能体交接与上下文隔离的核心契约差异</h2>
+<p>虽然 OpenAI Agents SDK、Claude Agent SDK / Managed Agents 和 Google ADK 都支持把复杂流程拆给多个专业 Agent 协同完成，但三者在控制权转移语义、默认历史可见性、环路限制与预算熔断机制上存在明显差异：</p>
+<table>
+<thead>
+<tr>
+<th>对比维度</th>
+<th>OpenAI Agents SDK</th>
+<th>Anthropic Claude Agent SDK / Managed Agents</th>
+<th>Google ADK</th>
+<th>工程接入约束</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>控制权转移 vs 工具化委派</td>
+<td><code>handoff()</code> 移交会话控制权；<code>agent.asTool()</code> 作为主 Agent 工具调用</td>
+<td>Subagent / <code>Agent</code> 工具在子线程运行，主 Agent 保持主导权并接收摘要</td>
+<td><code>transfer_to_agent</code> 切换控制权；<code>AgentTool</code> 单轮调用后自动返回父级</td>
+<td>需直接与用户多轮交互选 Handoff；纯查询/分析子任务优先 Tool / Subagent</td>
+</tr>
+<tr>
+<td>默认上下文与过滤开关</td>
+<td><code>handoff()</code> 默认转发全部历史；用 <code>inputFilter</code>（如 <code>removeAllTools</code>）裁剪</td>
+<td>原生强隔离：每个 Subagent 拥有独立上下文窗口，仅向父级返回摘要</td>
+<td>默认共享会话历史；可设 <code>include_contents="none"</code> 仅传 <code>state</code> / <code>temp:</code></td>
+<td>明确 <code>nestHandoffHistory</code> <strong>不是</strong>脱敏手段，敏感与不可信字段必须显式清洗</td>
+</tr>
+<tr>
+<td>环路、深度与并发硬限</td>
+<td>通过 <code>Runner</code> <code>maxTurns</code> 兜底，超限抛 <code>MaxTurnsExceeded</code></td>
+<td>Subagent 嵌套硬顶 <strong>5 层</strong>；Managed Agents 单会话最多 <strong>25 个子线程</strong></td>
+<td><code>disallow_transfer_to_parent</code> 防下轮粘滞；<code>disallow_transfer_to_peers</code> 禁横向互转</td>
+<td>路由路径必须为有向无环；批量子任务超过 25 个需在编排层分批队列</td>
+</tr>
+<tr>
+<td>成本与权限收敛</td>
+<td><code>handoff()</code> 可配 <code>inputType</code> / Zod 参数校验与 <code>onHandoff</code> 审计钩子</td>
+<td>可为每个 Subagent 独立限定 <code>tools</code> 最小权限与 <code>maxBudgetUsd</code></td>
+<td>通过 <code>disallow_transfer_to_*</code> 与分域状态前缀（<code>app:</code> / <code>user:</code> / <code>temp:</code>）隔离</td>
+<td>写操作工具严禁直接暴露给未隔离不可信输入的子流程，须配人工审批（HITL）</td>
+</tr>
+</tbody>
+</table>
+<p>这里有两个最容易在上线后才被账单和工单暴露的误区。第一个误区是<strong>把 <code>nestHandoffHistory</code> 或单纯的对话折叠当成安全脱敏边界</strong>。OpenAI 官方文档特别指出，历史折叠只会改变消息排布格式，并不会剔除敏感数据或注入指令；如果上游曾调用过读取外部网页或客服附件的工具，必须通过 <code>inputFilter</code> 显式移除或改写原始 <code>tool_call</code> / <code>tool_result</code> 载荷。第二个误区是<strong>误用“控制权移交”处理单轮子任务</strong>。如 Google ADK 文档所述，如果把一个只需要查一次政策的子 Agent 用 <code>transfer_to_agent</code> 接入且没有设 <code>disallow_transfer_to_parent=True</code>，框架默认会保留会话粘滞（stickiness），下一句用户追问别的业务时仍被送进那个政策子 Agent，反而把流程绕死。</p>
+<h2 id="section-2"><a class="headerlink" href="#section-2" title="上线前必须串联的四道编排守卫"></a>上线前必须串联的四道编排守卫</h2>
+<p>为了把乒乓环路、上下文膨胀、平台硬限报错与混淆代理人越权拦在运行之前，可以在编排配置校验层与本地策略工作区之间串联四道顺序守卫：</p>
+<div class="tech-code"><div class="tech-code-label">Text</div><pre><code class="language-text">前端或网关提交多智能体编排配置 / 交接拓扑
+  ▼ [1] 模式匹配、环路拓扑与平台硬限守卫：
+  ├─ depth &lt; 1、childThreads &lt; 1 或 maxTurns / budget &lt;= 0 ─▶ 阻断（参数非法）
+  ├─ 路由路径存在重复节点（如 triage -&gt; billing -&gt; triage） ─▶ 阻断（乒乓死循环）
+  ├─ Claude 嵌套 &gt; 5 层或 Managed Agents 子线程 &gt; 25 个 ─▶ 阻断（撞平台硬限）
+  └─ ADK 单轮专员未禁回传 / 多轮对话误用 Agent-as-Tool ─▶ 预警（粘滞或传话筒开销）
+  ▼ [2] 上下文隔离与 Token 污染守卫：
+  ├─ OpenAI handoff 裸传 &gt;= 8 轮工具历史未配 inputFilter ─▶ 预警或阻断（含不可信源时阻断）
+  ├─ Claude Subagent 企图回放父级全量原始日志 ─▶ 阻断（违背独立窗口摘要原则）
+  └─ Google ADK include_contents="default" 透传冗余历史 ─▶ 预警或阻断
+  ▼ [3] 跨 Agent 权限升级与人工审批（HITL）守卫：
+  ├─ 上游含不可信外部文本且未过滤/未校验直通写工具 Agent ─▶ 阻断（防混淆代理人）
+  └─ 下游持有退款/改单/外发写工具却缺少人工二次确认 ─▶ 阻断
+  ▼ [4] 交接 Schema 与运行预算熔断守卫：
+  ├─ 切换 Agent 前未校验强类型 Handoff 参数与工作区归属 ─▶ 阻断
+  └─ OpenAI maxTurns &gt; 25 或 Claude maxBudgetUsd &gt; $5 ─▶ 预警（收紧熔断水位）
+</code></pre></div>
+<p>只有四道守卫全部无阻断（允许保留带明确工程提示的可控预警），系统才允许把这份多智能体路由策略暂存到本地乐观锁工作区，并通过版本号确认采纳。</p>
+<h2 id="section-3"><a class="headerlink" href="#section-3" title="最小可运行实现"></a>最小可运行实现</h2>
+<p>示例将三家官方规范快照 <code>OFFICIAL_REFERENCES</code>、路由环路检测 <code>detectRouteCycle</code>、上下文 Token 隔离估算 <code>estimateContextBudget</code>、四道顺序守卫引擎 <code>auditMultiAgentFlow</code>、一键推荐修复 <code>buildRecommendedFix</code>、脱敏配置代码生成器以及乐观锁本地草稿状态机全部收敛在 <code>demo/src/core.ts</code> 中，前端交互由 <code>demo/src/app.ts</code> 通过 Vue 3 驱动。其中负责把四道守卫与环路、硬限和混淆代理人校验串成纯函数审计引擎的核心逻辑如下：</p>
+<div class="tech-code"><div class="tech-code-label">ts</div><pre><code class="language-ts"><span class="k">export</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">auditMultiAgentFlow</span><span class="p">(</span><span class="nx">spec</span><span class="o">:</span><span class="w"> </span><span class="kt">OrchestrationSpec</span><span class="p">)</span><span class="o">:</span><span class="w"> </span><span class="nx">AuditReport</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">findings</span><span class="o">:</span><span class="w"> </span><span class="kt">GuardFinding</span><span class="p">[]</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[]</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">repeatedNode</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">detectRouteCycle</span><span class="p">(</span><span class="nx">spec</span><span class="p">.</span><span class="nx">routePath</span><span class="p">)</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">budget</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">estimateContextBudget</span><span class="p">(</span><span class="nx">spec</span><span class="p">)</span>
+
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">repeatedNode</span><span class="w"> </span><span class="o">!==</span><span class="w"> </span><span class="kc">null</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nx">findings</span><span class="p">.</span><span class="nx">push</span><span class="p">({</span>
+<span class="w">      </span><span class="nx">gate</span><span class="o">:</span><span class="w"> </span><span class="kt">1</span><span class="p">,</span>
+<span class="w">      </span><span class="nx">code</span><span class="o">:</span><span class="w"> </span><span class="s1">'PING_PONG_CYCLE_RISK'</span><span class="p">,</span>
+<span class="w">      </span><span class="nx">severity</span><span class="o">:</span><span class="w"> </span><span class="s1">'block'</span><span class="p">,</span>
+<span class="w">      </span><span class="nx">title</span><span class="o">:</span><span class="w"> </span><span class="sb">`检测到路由环路（节点 "</span><span class="si">${</span><span class="nx">repeatedNode</span><span class="si">}</span><span class="sb">" 重复出现）`</span><span class="p">,</span>
+<span class="w">      </span><span class="nx">detail</span><span class="o">:</span><span class="w"> </span><span class="s1">'多智能体交接必须是有向无环路径；请禁用双向回传或通过状态机显式收敛。'</span><span class="p">,</span>
+<span class="w">    </span><span class="p">})</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">spec</span><span class="p">.</span><span class="nx">provider</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s1">'claude_sdk'</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nx">spec</span><span class="p">.</span><span class="nx">subagentDepth</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="nx">CLAUDE_MAX_NESTED_DEPTH</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nx">findings</span><span class="p">.</span><span class="nx">push</span><span class="p">({</span>
+<span class="w">      </span><span class="nx">gate</span><span class="o">:</span><span class="w"> </span><span class="kt">1</span><span class="p">,</span>
+<span class="w">      </span><span class="nx">code</span><span class="o">:</span><span class="w"> </span><span class="s1">'CLAUDE_MAX_NESTED_DEPTH'</span><span class="p">,</span>
+<span class="w">      </span><span class="nx">severity</span><span class="o">:</span><span class="w"> </span><span class="s1">'block'</span><span class="p">,</span>
+<span class="w">      </span><span class="nx">title</span><span class="o">:</span><span class="w"> </span><span class="sb">`Claude Subagent 嵌套深度 </span><span class="si">${</span><span class="nx">spec</span><span class="p">.</span><span class="nx">subagentDepth</span><span class="si">}</span><span class="sb"> 超过官方 5 层上限`</span><span class="p">,</span>
+<span class="w">      </span><span class="nx">detail</span><span class="o">:</span><span class="w"> </span><span class="s1">'Claude Agent SDK / Code 在第 5 层会自动撤掉 Agent 工具以防无限递归；请扁平化委派层级。'</span><span class="p">,</span>
+<span class="w">    </span><span class="p">})</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">spec</span><span class="p">.</span><span class="nx">sourceContainsUntrustedInput</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nx">spec</span><span class="p">.</span><span class="nx">targetHasWriteTools</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="p">(</span><span class="nx">spec</span><span class="p">.</span><span class="nx">forwardRawHistory</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="o">!</span><span class="nx">spec</span><span class="p">.</span><span class="nx">handoffSchemaValidated</span><span class="p">))</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nx">findings</span><span class="p">.</span><span class="nx">push</span><span class="p">({</span>
+<span class="w">      </span><span class="nx">gate</span><span class="o">:</span><span class="w"> </span><span class="kt">3</span><span class="p">,</span>
+<span class="w">      </span><span class="nx">code</span><span class="o">:</span><span class="w"> </span><span class="s1">'CONFUSED_DEPUTY_ESCALATION'</span><span class="p">,</span>
+<span class="w">      </span><span class="nx">severity</span><span class="o">:</span><span class="w"> </span><span class="s1">'block'</span><span class="p">,</span>
+<span class="w">      </span><span class="nx">title</span><span class="o">:</span><span class="w"> </span><span class="s1">'不可信输入直通高权限写工具 Agent（混淆代理人风险）'</span><span class="p">,</span>
+<span class="w">      </span><span class="nx">detail</span><span class="o">:</span><span class="w"> </span><span class="s1">'上游曾读取不可信外部文本，必须先剥离原始输入与工具输出并校验强类型 Handoff 参数，禁止直接交接给写工具。'</span><span class="p">,</span>
+<span class="w">    </span><span class="p">})</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="w">  </span><span class="c1">// ... 其余守卫与统计汇总</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">blockCount</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">findings</span><span class="p">.</span><span class="nx">filter</span><span class="p">((</span><span class="nx">f</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="nx">f</span><span class="p">.</span><span class="nx">severity</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s1">'block'</span><span class="p">).</span><span class="nx">length</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">warnCount</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">findings</span><span class="p">.</span><span class="nx">filter</span><span class="p">((</span><span class="nx">f</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="nx">f</span><span class="p">.</span><span class="nx">severity</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s1">'warn'</span><span class="p">).</span><span class="nx">length</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">verdict</span><span class="o">:</span><span class="w"> </span><span class="kt">blockCount</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mf">0</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="s1">'blocked'</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="nx">warnCount</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mf">0</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="s1">'warn'</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="s1">'ready'</span><span class="p">,</span><span class="w"> </span><span class="nx">blockCount</span><span class="p">,</span><span class="w"> </span><span class="nx">warnCount</span><span class="p">,</span><span class="w"> </span><span class="nx">hasCycle</span><span class="o">:</span><span class="w"> </span><span class="kt">repeatedNode</span><span class="w"> </span><span class="o">!==</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span><span class="w"> </span><span class="nx">budget</span><span class="p">,</span><span class="w"> </span><span class="nx">findings</span><span class="w"> </span><span class="p">}</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>在交互工作台里，你可以直接在 6 组预设剧本间切换：</p>
+<ul>
+<li><strong>剧本 1（规范隔离分诊）</strong>：OpenAI <code>handoff</code> 配合 <code>removeAllTools</code> 过滤 16 轮历史（14,400 tokens 压缩到 450 tokens 摘要，节省 <strong>97%</strong> 上下文开销），有向无环且写工具带人工审批，四道守卫全部 <code>ready</code>。</li>
+<li><strong>剧本 2（乒乓死循环与噪声透传）</strong>：路由路径 <code>triage -&gt; billing -&gt; triage</code> 直接被检出环路，叠加无 <code>inputFilter</code> 与 <code>maxTurns: 35</code> 风险，阻断暂存。</li>
+<li><strong>剧本 3（Claude 嵌套深度与子线程超限）</strong>：模拟 6 层嵌套和 30 个并行子线程，精确拦截超过 5 层嵌套与 25 子线程平台上限。</li>
+<li><strong>剧本 4（混淆代理人权限升级）</strong>：上游读取过外部不可信网页，未清洗历史且未校验参数就直接交接给无人工审批的退款 Agent，直接触发 <code>CONFUSED_DEPUTY_ESCALATION</code> 与 <code>WRITE_TOOL_MISSING_HITL</code> 双重阻断。</li>
+<li><strong>剧本 5（Google ADK 单轮专员粘滞）</strong>：单轮任务未关 <code>allowReturnToParent</code> 且 <code>include_contents="default"</code>，清晰暴露下一轮粘滞与历史泄漏预警。</li>
+<li><strong>剧本 6（非法预算参数）</strong>：零深度与零预算被 <code>INVALID_BUDGET_PARAM</code> 直接拦截。</li>
+</ul>
+<p>点击右上角“一键应用推荐修复”后，工作台会去重环路节点、开启隔离摘要、收紧 <code>maxTurns</code> / <code>maxBudgetUsd</code>、关闭越权互转并启用强类型校验与 HITL 审批；接着即可演练工作区 <code>ORCH-GUARD-626</code> 的乐观锁草稿状态机（<code>rev 1 -&gt; rev 2</code>），或主动触发 <code>403</code> 跨工作区与 <code>409</code> 过期修订号拦截。</p>
+<h2 id="section-4"><a class="headerlink" href="#section-4" title="失败处理与能力边界"></a>失败处理与能力边界</h2>
+<p>将多智能体架构真正落到线上环境时，还有四条不能靠离线规则面板替代的边界：</p>
+<ol>
+<li><strong>演示数据与真实运行边界</strong>：本工作台全部审计逻辑与 Token 估算都在浏览器或 Node 内存中完成，预设的 16–20 轮对话历史与 450 tokens 摘要上限属于教学估算值，不代表实际调用 OpenAI Agents SDK、Claude Agent SDK 或 Google ADK 时模型真实的路由决策准确率与真实计费账单。</li>
+<li><strong>模型层“传话筒”与延迟折中</strong>：Anthropic 工程团队在 <a href="https://www.anthropic.com/engineering/multi-agent-research-system">Multi-Agent Research System</a> 中提到，多智能体相比单智能体能靠并行上下文显著提升复杂检索召回，但整体 Token 消耗往往会成倍放大。因此只有当子任务确实需要独立上下文隔离或专业工具集时才应拆分 Agent，简单串行步骤强行拆成三四个 Agent 只会平白增加首字延迟和失败面。</li>
+<li><strong>跨 Agent 写入的幂等与状态锁</strong>：当多个并行 Subagent 共享同一个外部环境或工作目录（如 Managed Agents 共享容器文件系统）时，即使对话上下文彼此隔离，磁盘文件或业务单据依然存在并发写覆盖。高危写操作除了加人工确认门控，还应像我们在前面单 Agent 系列中那样配合 <code>workspaceId</code>、幂等键与乐观锁修订号。</li>
+<li><strong>提示注入的纵深防御</strong>：<code>inputFilter</code> 和只传结构化摘要能大幅压缩注入攻击面，但只要上游提炼出的自由文本字段（如 <code>summary</code>）仍会进入下游系统提示词，文字层面的指令诱导就依然存在。因此强类型枚举参数校验、最小工具白名单与写操作人工门控三者缺一不可。</li>
+</ol>
+<h2 id="section-5"><a class="headerlink" href="#section-5" title="离线验证与独立构建结果"></a>离线验证与独立构建结果</h2>
+<p>为确保四道守卫逻辑、边界拦截与构建产物一致性，我在离线环境下执行了 TypeScript 严格类型检查（<code>./node_modules/.bin/tsc --noEmit</code>）、12 项 Node 内置单元测试（<code>node build.mjs --test</code>）及生产构建（<code>node build.mjs</code>）：</p>
+<ul>
+<li><strong>四道守卫与 6 组剧本判定</strong>：验证 4 条官方文档快照均含有效 HTTPS 链接；剧本 1 通过并节省 13,950 tokens；剧本 2 检出 <code>triage</code> 环路与 <code>MISSING_HANDOFF_INPUT_FILTER</code>；剧本 3 精准阻断超过 5 层嵌套与 25 子线程；剧本 4 拦截 <code>CONFUSED_DEPUTY_ESCALATION</code>、<code>WRITE_TOOL_MISSING_HITL</code> 与 <code>UNVALIDATED_HANDOFF_PAYLOAD</code>；剧本 5 检出 ADK 粘滞与历史泄漏预警；剧本 6 拦截零预算参数。</li>
+<li><strong>一键收敛与 Token 计算</strong>：验证 <code>buildRecommendedFix</code> 可使全部 6 组剧本的阻断与预警归零；<code>estimateContextBudget</code> 与 <code>buildSanitizedConfigPreview</code> 准确反映隔离状态与三家配置差异。</li>
+<li><strong>乐观锁草稿与独立重现</strong>：验证草稿状态机拦截阻断态 <code>400</code>、跨工作区 <code>403</code> 与过期修订号 <code>409</code> 并完成 <code>rev 1 -&gt; rev 2</code>；5 项接入就绪度自检计数准确；将 <code>source.zip</code> 解压到全新临时目录执行 <code>npm ci --offline --ignore-scripts</code> 与构建，重建出的 <code>app.js</code> 与草稿目录产物 SHA-256 逐字节一致。</li>
+</ul>
+</div>
+<!-- copyright -->
+<div class="declare">
+<ul class="post-copyright">
+<li>
+<i class="ri-copyright-line"></i>
+<strong>Copyright： </strong>
+
+          Copyright is owned by the author. For commercial reprints, please contact the author for authorization. For non-commercial reprints, please indicate the source.
+
+        </li>
+</ul>
+</div>
+<footer class="article-footer">
+<div class="share-btn">
+<span class="share-sns share-outer">
+<i class="ri-share-forward-line"></i>
+        分享
+      </span>
+<div class="share-wrap">
+<i class="arrow"></i>
+<div class="share-icons">
+<a class="weibo share-sns" data-type="weibo" href="javascript:;">
+<i class="ri-weibo-fill"></i>
+</a>
+<a class="weixin share-sns wxFab" data-type="weixin" href="javascript:;">
+<i class="ri-wechat-fill"></i>
+</a>
+<a class="qq share-sns" data-type="qq" href="javascript:;">
+<i class="ri-qq-fill"></i>
+</a>
+<a class="douban share-sns" data-type="douban" href="javascript:;">
+<i class="ri-douban-line"></i>
+</a>
+<!-- <a class="qzone share-sns" href="javascript:;" data-type="qzone">
+            <i class="icon icon-qzone"></i>
+          </a> -->
+<a class="facebook share-sns" data-type="facebook" href="javascript:;">
+<i class="ri-facebook-circle-fill"></i>
+</a>
+<a class="twitter share-sns" data-type="twitter" href="javascript:;">
+<i class="ri-twitter-fill"></i>
+</a>
+<a class="google share-sns" data-type="google" href="javascript:;">
+<i class="ri-google-fill"></i>
+</a>
+</div>
+</div>
+</div>
+<div class="wx-share-modal">
+<a class="modal-close" href="javascript:;"><i class="ri-close-circle-line"></i></a>
+<p>扫一扫，分享到微信</p>
+<div class="wx-qrcode">
+<img alt="微信分享二维码" src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&amp;data=https%3A%2F%2Fmengfeng.github.io%2F2026%2F12%2F26%2Fmulti-agent-handoff-context-isolation-guard%2F"/>
+</div>
+</div>
+<div id="share-mask"></div>
+<ul class="article-tag-list" itemprop="keywords"><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Agent/" rel="tag">Agent</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/%E5%A4%9A%E6%99%BA%E8%83%BD%E4%BD%93/" rel="tag">多智能体</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Handoff/" rel="tag">Handoff</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/%E4%B8%8A%E4%B8%8B%E6%96%87%E9%9A%94%E7%A6%BB/" rel="tag">上下文隔离</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/Vue/" rel="tag">Vue</a></li><li class="article-tag-list-item"><a class="article-tag-list-link" href="/tags/TypeScript/" rel="tag">TypeScript</a></li></ul>
+</footer>
+</div>
+<nav class="article-nav">
+<a class="article-nav-link" href="/2026/12/25/ai-progress-frontier-labs-papers-data/">
+<strong class="article-nav-caption">下一篇</strong>
+<div class="article-nav-title">AI 到底发展到哪种程度了？从大厂论文与实验室数据看“锯齿状前沿”</div>
+</a>
+</nav>
+<link href="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/gitalk/1.7.2/gitalk.min.js"></script>
+<script src="https://cdn.staticfile.org/blueimp-md5/2.19.0/js/md5.min.js"></script>
+</article>
+</section>
+<footer class="footer">
+<div class="outer">
+<ul>
+<li>
+        Copyrights ©
+        2022-2026
+        <i class="ri-heart-fill heart_icon"></i> alan_mf
+      </li>
+</ul>
+<ul>
+<li>
+</li>
+</ul>
+<ul>
+<li>
+<span aria-label="全站访问统计" class="site-stats" role="group">
+<span class="site-stat"><i aria-hidden="true" class="ri-user-3-fill"></i><span class="site-stat-label">全站访客</span><span class="site-stat-value" id="busuanzi_value_site_uv">—</span></span>
+<span class="site-stat"><i aria-hidden="true" class="ri-eye-fill"></i><span class="site-stat-label">累计浏览</span><span class="site-stat-value" id="busuanzi_value_site_pv">—</span></span>
+<span class="site-stats-status" role="status">统计加载中…</span>
+</span>
+</li>
+</ul>
+<ul>
+</ul>
+<ul>
+</ul>
+<ul>
+<li>
+<!-- cnzz统计 -->
+<script src="https://s9.cnzz.com/z_stat.php?id=1278069914&amp;web_id=1278069914" type="text/javascript"></script>
+</li>
+</ul>
+</div>
+</footer>
+</main>
+<div class="float_btns">
+<div class="totop" id="totop">
+<i class="ri-arrow-up-line"></i>
+</div>
+<div class="todark" id="todark">
+<i class="ri-moon-line"></i>
+</div>
+</div>
+<aside class="sidebar on">
+<button aria-label="切换导航菜单" class="navbar-toggle"></button>
+<nav class="navbar">
+<div class="logo">
+<a href="/"><img alt="艺术码畜" src="/images/ayer-side.svg"/></a>
+</div>
+<ul class="nav nav-main">
+<li class="nav-item">
+<a class="nav-item-link" href="/">主页</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/archives">归档</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/categories">分类</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags">标签</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/tags/%E6%97%85%E8%A1%8C/">旅行</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="https://www.zcool.com.cn/u/21686563" rel="noopener" target="_blank">摄影</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/friends">友链</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/about">关于我</a>
+</li>
+<li class="nav-item">
+<a class="nav-item-link" href="/player">播放器</a>
+</li>
+</ul>
+</nav>
+<nav class="navbar navbar-bottom">
+<ul class="nav">
+<li class="nav-item">
+<button aria-label="搜索文章" class="nav-item-link nav-item-search" title="搜索文章" type="button">
+<i aria-hidden="true" class="ri-search-line"></i>
+</button>
+<a class="nav-item-link" href="/atom.xml" target="_blank" title="RSS Feed">
+<i class="ri-rss-line"></i>
+</a>
+</li>
+</ul>
+</nav>
+<div class="search-form-wrap">
+<div class="local-search local-search-plugin">
+<input aria-label="搜索文章" class="local-search-input" id="local-search-input" placeholder="搜索文章..." type="search"/>
+<div class="local-search-result" id="local-search-result"></div>
+</div>
+</div>
+</aside>
+<div id="mask"></div>
+<!-- #reward -->
+<div id="reward">
+<span class="close"><i class="ri-close-line"></i></span>
+<p class="reward-p"><i class="ri-cup-line"></i>请我喝杯咖啡吧~</p>
+<div class="reward-box">
+<div class="reward-item">
+<img alt="支付宝收款码" class="reward-img" src="/images/zfb.jpeg"/>
+<span class="reward-type">支付宝</span>
+</div>
+<div class="reward-item">
+<img alt="微信收款码" class="reward-img" src="/images/wx.jpeg"/>
+<span class="reward-type">微信</span>
+</div>
+</div>
+</div>
+<script src="/js/jquery-3.6.0.min.js"></script>
+<script src="/js/lazyload.min.js"></script>
+<!-- Tocbot -->
+<script src="/js/tocbot.min.js"></script>
+<script>
+  tocbot.init({
+    tocSelector: ".tocbot",
+    contentSelector: ".article-entry",
+    headingSelector: "h1, h2, h3, h4, h5, h6",
+    hasInnerContainers: true,
+    scrollSmooth: true,
+    scrollContainer: "main",
+    positionFixedSelector: ".tocbot",
+    positionFixedClass: "is-position-fixed",
+    fixedSidebarOffset: "auto",
+  });
+</script>
+<script src="/dist/main.js"></script>
+<!-- ImageViewer -->
+<!-- Root element of PhotoSwipe. Must have class pswp. -->
+<div aria-hidden="true" class="pswp" role="dialog" tabindex="-1">
+<!-- Background of PhotoSwipe.
+         It's a separate element as animating opacity is faster than rgba(). -->
+<div class="pswp__bg"></div>
+<!-- Slides wrapper with overflow:hidden. -->
+<div class="pswp__scroll-wrap">
+<!-- Container that holds slides.
+            PhotoSwipe keeps only 3 of them in the DOM to save memory.
+            Don't modify these 3 pswp__item elements, data is added later on. -->
+<div class="pswp__container">
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+<div class="pswp__item"></div>
+</div>
+<!-- Default (PhotoSwipeUI_Default) interface on top of sliding area. Can be changed. -->
+<div class="pswp__ui pswp__ui--hidden">
+<div class="pswp__top-bar">
+<!--  Controls are self-explanatory. Order can be changed. -->
+<div class="pswp__counter"></div>
+<button class="pswp__button pswp__button--close" title="Close (Esc)"></button>
+<button class="pswp__button pswp__button--share" style="display:none" title="Share"></button>
+<button class="pswp__button pswp__button--fs" title="Toggle fullscreen"></button>
+<button class="pswp__button pswp__button--zoom" title="Zoom in/out"></button>
+<!-- Preloader demo http://codepen.io/dimsemenov/pen/yyBWoR -->
+<!-- element will get class pswp__preloader--active when preloader is running -->
+<div class="pswp__preloader">
+<div class="pswp__preloader__icn">
+<div class="pswp__preloader__cut">
+<div class="pswp__preloader__donut"></div>
+</div>
+</div>
+</div>
+</div>
+<div class="pswp__share-modal pswp__share-modal--hidden pswp__single-tap">
+<div class="pswp__share-tooltip"></div>
+</div>
+<button class="pswp__button pswp__button--arrow--left" title="Previous (arrow left)">
+</button>
+<button class="pswp__button pswp__button--arrow--right" title="Next (arrow right)">
+</button>
+<div class="pswp__caption">
+<div class="pswp__caption__center"></div>
+</div>
+</div>
+</div>
+</div>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.css" rel="stylesheet"/>
+<link href="https://cdn.staticfile.org/photoswipe/4.1.3/default-skin/default-skin.min.css" rel="stylesheet"/>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe.min.js"></script>
+<script src="https://cdn.staticfile.org/photoswipe/4.1.3/photoswipe-ui-default.min.js"></script>
+<script>
+    function viewer_init() {
+        let pswpElement = document.querySelectorAll('.pswp')[0];
+        let $imgArr = document.querySelectorAll(('.article-entry img:not(.reward-img)'))
+
+        $imgArr.forEach(($em, i) => {
+            $em.onclick = () => {
+                // slider展开状态
+                // todo: 这样不好，后面改成状态
+                if (document.querySelector('.left-col.show')) return
+                let items = []
+                $imgArr.forEach(($em2, i2) => {
+                    let img = $em2.getAttribute('data-idx', i2)
+                    let src = $em2.getAttribute('data-target') || $em2.getAttribute('src')
+                    let title = $em2.getAttribute('alt')
+                    // 获得原图尺寸
+                    const image = new Image()
+                    image.src = src
+                    items.push({
+                        src: src,
+                        w: image.width || $em2.width,
+                        h: image.height || $em2.height,
+                        title: title
+                    })
+                })
+                var gallery = new PhotoSwipe(pswpElement, PhotoSwipeUI_Default, items, {
+                    index: parseInt(i)
+                });
+                gallery.init()
+            }
+        })
+    }
+    viewer_init()
+</script>
+<!-- MathJax -->
+<!-- Katex -->
+<!-- busuanzi  -->
+<script src="/js/busuanzi-2.3.pure.min.js"></script>
+<!-- ClickLove -->
+<!-- ClickBoom1 -->
+<script src="https://cdn.staticfile.org/animejs/3.2.1/anime.min.js"></script>
+<script src="/js/clickBoom1.js"></script>
+<!-- ClickBoom2 -->
+<!-- CodeCopy -->
+<link href="/css/clipboard.css" rel="stylesheet">
+<script src="https://cdn.staticfile.org/clipboard.js/2.0.10/clipboard.min.js"></script>
+<script>
+  function wait(callback, seconds) {
+    var timelag = null;
+    timelag = window.setTimeout(callback, seconds);
+  }
+  !function (e, t, a) {
+    var initCopyCode = function(){
+      var copyHtml = '';
+      copyHtml += '<button class="btn-copy" data-clipboard-snippet="">';
+      copyHtml += '<i class="ri-file-copy-2-line"></i><span>COPY</span>';
+      copyHtml += '</button>';
+      $(".highlight .code pre").before(copyHtml);
+      $(".article pre code").before(copyHtml);
+      var clipboard = new ClipboardJS('.btn-copy', {
+        target: function(trigger) {
+          return trigger.nextElementSibling;
+        }
+      });
+      clipboard.on('success', function(e) {
+        let $btn = $(e.trigger);
+        $btn.addClass('copied');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-checkbox-circle-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPIED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-checkbox-circle-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+      clipboard.on('error', function(e) {
+        e.clearSelection();
+        let $btn = $(e.trigger);
+        $btn.addClass('copy-failed');
+        let $icon = $($btn.find('i'));
+        $icon.removeClass('ri-file-copy-2-line');
+        $icon.addClass('ri-time-line');
+        let $span = $($btn.find('span'));
+        $span[0].innerText = 'COPY FAILED';
+
+        wait(function () { // 等待两秒钟后恢复
+          $icon.removeClass('ri-time-line');
+          $icon.addClass('ri-file-copy-2-line');
+          $span[0].innerText = 'COPY';
+        }, 2000);
+      });
+    }
+    initCopyCode();
+  }(window, document);
+</script>
+<!-- CanvasBackground -->
+<script>
+  if (window.mermaid) {
+    mermaid.initialize({ theme: "forest" });
+  }
+</script>
+<style>
+    #music {
+        position: fixed;
+        right: 15px;
+        bottom: 0;
+        z-index: 998;
+    }
+</style>
+</link></div>
+</body>
+</html>
